@@ -6,6 +6,15 @@ from whist_ai.simulator import GameController
 
 
 class SimulatorTests(unittest.TestCase):
+    def test_bordlaegger_hand_is_public_during_play(self):
+        game = WhistGame(seed=4)
+        game.start_fixed_contract("bordlaegger", declarer=0)
+        controller = GameController(game, [RulePolicy()] * 4)
+        for seat in range(4):
+            self.assertEqual(controller.observation(seat)["bordlaegger_hand"], tuple(game.hands[0]))
+        controller.run()
+        self.assertEqual(sum(game.tricks_won), 13)
+
     def test_rule_policy_can_raise_and_styles_are_validated(self):
         observation = {
             "hand": tuple((0, rank) for rank in range(13)),

@@ -84,9 +84,9 @@ failure_reward_for_13 = -6 - 6 - 2 * (13 - tricks_won)
 
 ### Nolo contracts
 
-A nolo failure ends immediately when its forbidden trick is taken. Therefore,
-there is no per-trick failure accumulation. Failure is deliberately 1.5 times
-the success value:
+A nolo game continues until all cards are played, including after the contract
+has failed. The existing training reward has no per-trick failure accumulation.
+Failure is deliberately 1.5 times the success value:
 
 | Contract | Success condition | Success reward | Failure condition | Failure reward |
 |---|---|---:|---|---:|

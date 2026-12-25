@@ -11,8 +11,14 @@ episode / 30 minute snapshots or bounded shutdown. Resume also lacks complete
 configuration and random-state validation. The reward functions in phase 2 are
 training objectives, and do not establish actual game-point settlement.
 
-Before a long run, confirm the actual settlement and special-contract rules,
-implement and test bounded checkpointing, recovery and fixed-deal evaluation,
+The user clarified that Bordlaegger's hand is visible and all contracts play
+until all cards are played. The controller exposes that hand, but the neural
+encoder does not yet include it; add and version that input before training a
+Bordlaegger policy. The user prioritizes a balanced risk-sensitive reward over
+exact game-point settlement; label current reward metrics accordingly.
+
+Before a long run, validate the remaining special-contract rules, implement
+and test bounded checkpointing, recovery and fixed-deal evaluation,
 then run a resource benchmark. First train declarer card play for 7, 8 and 9;
 the auction, trump and partner selection are fixed in that first stage. Later
 stages cover 10–13, all nolo contracts and Paskrig, partner and defender play,
