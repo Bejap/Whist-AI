@@ -6,6 +6,13 @@ met and its artifacts are recorded.
 
 ## Current status
 
+Observation version 4 hides the partner identity until the called card is
+played. Earlier checkpoints were trained with leaked information and cannot
+be resumed or evaluated as version 4; start a fresh experiment and baseline.
+The user confirmed that a player holding all four aces may call a king. The
+remaining details of legal partner-card selection and actual settlement still
+need confirmation against the exact Esmakker rules.
+
 - [x] Rules engine and terminal settlement tests
 - [x] Public-information observation with card ownership and void suits
 - [x] Resumable checkpoints with optimizer state
@@ -29,6 +36,18 @@ Any shaping experiment requires an explicit comparison against the terminal
 reward on identical seeds and must be rejected if held-out settlement worsens.
 
 ## Phase A: card-play specialist
+
+The balanced scenario grid rotates contract, declarer, dealer, trump, and
+partner suit independently over a complete cycle. It changes the scenario
+sequence from earlier versions: use a fresh checkpoint, metrics file, and
+graph for this experiment instead of appending to an older run.
+
+For a paired held-out comparison of rule declarer and trained declarer, run
+`python -m training.evaluate_declarer --episodes 576 --seed 900000 --checkpoint checkpoints/declarer_cardplay_balanced_v1.pt --metrics graphs/eval_900k.csv --graph graphs/eval_900k.png`.
+Repeat with a second non-overlapping seed range and different output paths.
+The metric called settlement is the engine's terminal game-point reward; it
+is not a separate monetary settlement model. Each pair uses the same deal and
+scenario. This benchmark alone does not establish the full Phase A exit gate.
 
 The first card-play specialist is a declarer-team specialist. The auction and
 declaration are fixed by the scenario, the learner is always the declarer, and
@@ -58,7 +77,7 @@ command is:
 	--episodes 100000 `
 	--seed 150000 `
 	--contracts 7,8,9 `
-	--checkpoint checkpoints\declarer_cardplay_7_9.pt `
+	--checkpoint checkpoints\declarer_cardplay_balanced_v1.pt `
 	--device cuda `
 	--update-epochs 4 `
 	--memory-limit 80 `
@@ -66,8 +85,8 @@ command is:
 	--gpu-temperature-limit 80 `
 	--gpu-temperature-resume 70 `
 	--gpu-memory-limit 90 `
-	--metrics graphs\declarer_cardplay_7_9_metrics.csv `
-	--graph graphs\declarer_cardplay_progress.png `
+	--metrics graphs\declarer_cardplay_balanced_v1_metrics.csv `
+	--graph graphs\declarer_cardplay_balanced_v1_progress.png `
 	--graph-every 1000
 ```
 

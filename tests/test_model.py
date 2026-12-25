@@ -79,6 +79,16 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(checkpoint["episode"], 17)
         self.assertEqual(len(restored_optimizer.state), len(optimizer.state))
 
+    def test_old_leaking_observation_checkpoint_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.pt"
+            save_checkpoint(PolicyNetwork(), path)
+            checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+            checkpoint["observation_version"] = 3
+            torch.save(checkpoint, path)
+            with self.assertRaisesRegex(ValueError, "observation_version"):
+                load_checkpoint(path)
+
 
 if __name__ == "__main__":
     unittest.main()

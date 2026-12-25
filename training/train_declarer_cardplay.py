@@ -10,6 +10,7 @@ import torch
 
 from training.train import update_policy
 from training.plot_metrics import plot_declarer_cardplay
+from training.scenarios import declarer_team_tricks, make_scenario
 from whist_ai.engine import WhistGame
 from whist_ai.model import (
     LearnedPolicy,
@@ -86,19 +87,10 @@ def train(
             if device.startswith("cuda"):
                 wait_for_gpu(gpu_temperature_limit, gpu_temperature_resume, gpu_memory_limit)
 
-            game_seed = seed + episode
-            game = WhistGame(seed=game_seed, dealer=game_seed % 4)
-            declarer = (episode - 1) % 4
-            contract = contracts[(episode - 1) % len(contracts)]
+            game_seed = seed + episode - 1
+            game, declarer = make_scenario(episode - 1, seed, contracts)
+            contract = game.current_bid
             hand = tuple(game.hands[declarer])
-            trump_suit = game_seed % 4
-            partner_suit = (trump_suit + 1) % 4
-            game.start_fixed_contract(
-                contract,
-                declarer=declarer,
-                trump_suit=trump_suit,
-                partner_suit=partner_suit,
-            )
 
             opponents = [
                 RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
@@ -109,7 +101,7 @@ def train(
             rewards = controller.run()
             reward = float(rewards[declarer])
             loss = update_policy(policy, optimizer, reward, update_epochs)
-            team_tricks = game.tricks_won[declarer] + game.tricks_won[game.partner_player]
+            team_tricks = declarer_team_tricks(game)
             writer.writerow(
                 (
                     episode,
@@ -148,7 +140,7 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=100_000)
     parser.add_argument("--seed", type=int, default=150_000)
     parser.add_argument("--contracts", type=parse_contracts, default=DEFAULT_CONTRACTS)
-    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/declarer_cardplay_7_9.pt"))
+    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/declarer_cardplay_balanced_v1.pt"))
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--update-epochs", type=int, default=4)
     parser.add_argument("--memory-limit", type=float, default=80.0)
@@ -156,8 +148,8 @@ def main() -> None:
     parser.add_argument("--gpu-temperature-limit", type=float, default=80.0)
     parser.add_argument("--gpu-temperature-resume", type=float, default=70.0)
     parser.add_argument("--gpu-memory-limit", type=float, default=90.0)
-    parser.add_argument("--metrics", type=Path, default=Path("graphs/declarer_cardplay_7_9_metrics.csv"))
-    parser.add_argument("--graph", type=Path, default=Path("graphs/declarer_cardplay_progress.png"))
+    parser.add_argument("--metrics", type=Path, default=Path("graphs/declarer_cardplay_balanced_v1_metrics.csv"))
+    parser.add_argument("--graph", type=Path, default=Path("graphs/declarer_cardplay_balanced_v1_progress.png"))
     parser.add_argument("--graph-every", type=int, default=1000)
     args = parser.parse_args()
     if args.episodes <= 0 or args.update_epochs <= 0 or args.graph_every <= 0:

@@ -37,6 +37,9 @@ class GameController:
             for trick in game.trick_history
             for played_player, card in trick
         ) + tuple(game.trick_cards)
+        # The engine needs the partner for scoring, but that identity is not
+        # public until the called card has actually been played.
+        partner_revealed = game.partner_card is not None and game.partner_card in played_cards
         void_suits = tuple(
             (played_player, trick[0][1][0])
             for trick in game.trick_history
@@ -65,8 +68,8 @@ class GameController:
             "trump_suit": game.trump_suit,
             "partner_suit": game.partner_suit,
             "declarer": game.declarer,
-            "partner_revealed": game.partner_player is not None,
-            "partner_player": game.partner_player,
+            "partner_revealed": partner_revealed,
+            "partner_player": game.partner_player if partner_revealed else None,
         }
 
     def step(self) -> Decision:

@@ -42,15 +42,29 @@ class SimulatorTests(unittest.TestCase):
         self.assertIsNone(observation["partner_player"])
         self.assertFalse(observation["partner_revealed"])
 
-    def test_observation_reveals_partner_after_declaration(self):
+    def test_partner_is_hidden_after_declaration_until_called_card_is_played(self):
         controller = GameController(WhistGame(seed=31), [RulePolicy()] * 4)
         while controller.game.phase != "choose_partner":
             controller.step()
         controller.step()
-        observation = controller.observation(controller.game.current_player)
+        game = controller.game
+        self.assertIsNotNone(game.partner_player)
+        while game.partner_card not in controller.observation(0)["played_cards"]:
+            for player in range(4):
+                observation = controller.observation(player)
+                self.assertFalse(observation["partner_revealed"])
+                self.assertIsNone(observation["partner_player"])
+                self.assertIsNotNone(observation["partner_suit"])
+            controller.step()
+        for player in range(4):
+            observation = controller.observation(player)
+            self.assertTrue(observation["partner_revealed"])
+            self.assertEqual(observation["partner_player"], game.partner_player)
+        while game.phase != "complete" and game.trick_cards:
+            controller.step()
+        observation = controller.observation(0)
         self.assertTrue(observation["partner_revealed"])
-        self.assertIsNotNone(observation["partner_player"])
-        self.assertIsNotNone(observation["partner_suit"])
+        self.assertEqual(observation["partner_player"], game.partner_player)
 
     def test_observation_keeps_completed_tricks_public(self):
         controller = GameController(WhistGame(seed=32), [RulePolicy()] * 4)
@@ -60,6 +74,26 @@ class SimulatorTests(unittest.TestCase):
         played_cards = [card for trick in controller.game.trick_history for _, card in trick]
         self.assertEqual(len(played_cards), 4)
         self.assertTrue(all(card in observation["played_cards"] for card in played_cards))
+
+    def test_called_king_follows_same_reveal_rule(self):
+        game = WhistGame(seed=19)
+        for suit in range(4):
+            ace = (suit, 12)
+            owner = next(seat for seat, hand in enumerate(game.hands) if ace in hand)
+            if owner != 0:
+                replacement = next(card for card in game.hands[0] if card[1] != 12)
+                game.hands[0].remove(replacement)
+                game.hands[owner].remove(ace)
+                game.hands[0].append(ace)
+                game.hands[owner].append(replacement)
+        game.start_fixed_contract(7, declarer=0, trump_suit=0, partner_suit=1)
+        self.assertEqual(game.partner_card, (1, 11))
+        controller = GameController(game, [RulePolicy()] * 4)
+        self.assertFalse(controller.observation(0)["partner_revealed"])
+        while game.partner_card not in controller.observation(0)["played_cards"]:
+            controller.step()
+        self.assertTrue(controller.observation(0)["partner_revealed"])
+        self.assertEqual(controller.observation(0)["partner_player"], game.partner_player)
 
     def test_observation_records_who_played_each_card_and_renonce(self):
         controller = GameController(WhistGame(seed=33), [RulePolicy()] * 4)

@@ -21,6 +21,13 @@ Document and test:
 
 ## Design decision
 
+For numeric contracts the called partner card identifies the partner when it
+is played; before then its holder can infer their own role from their hand,
+but other players must not be given the hidden partner identity. This also
+applies when the declarer holds the called card. The engine retains the
+private identity for settlement; observations reveal it only after the card
+appears in the current trick or completed trick history.
+
 The rules engine, not the learning environment, owns all game transitions. The environment adapts the engine to a reinforcement-learning API and must not duplicate rule logic.
 
 ## Reward contract

@@ -14,7 +14,7 @@ from .engine import BID_ORDER, Card
 from .policies import Policy
 
 OBSERVATION_SIZE = 584
-OBSERVATION_VERSION = 3
+OBSERVATION_VERSION = 4
 ACTION_SPACE_VERSION = 1
 RULES_VERSION = 1
 PHASE_INDEX = {"bidding": 0, "choose_trump": 1, "choose_partner": 2, "play": 3}
@@ -105,12 +105,15 @@ class LearnedPolicy(Policy):
 
     def _choose(self, observation: dict[str, Any], phase: str, legal_indices: Sequence[int]) -> int:
         state = torch.as_tensor(encode_observation(observation), dtype=torch.float32, device=self.device)
-        logits, value = self.network(state, phase)
-        mask = torch.full_like(logits, float("-inf"))
-        mask[list(legal_indices)] = 0.0
-        distribution = Categorical(logits=logits + mask)
-        action = torch.argmax(distribution.logits) if self.deterministic else distribution.sample()
-        log_probability = distribution.log_prob(action)
+        # Training recomputes logits and values during each update; retaining
+        # rollout graphs wastes memory and does not contribute gradients.
+        with torch.no_grad():
+            logits, value = self.network(state, phase)
+            mask = torch.full_like(logits, float("-inf"))
+            mask[list(legal_indices)] = 0.0
+            distribution = Categorical(logits=logits + mask)
+            action = torch.argmax(distribution.logits) if self.deterministic else distribution.sample()
+            log_probability = distribution.log_prob(action)
         self.transitions.append((state, phase, tuple(legal_indices), action.detach(), log_probability, value))
         return int(action.item())
 
