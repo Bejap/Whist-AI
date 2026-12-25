@@ -147,7 +147,13 @@ def plot_cardplay(metrics_path: Path, output_path: Path, window: int) -> None:
     contracts = Counter(row["contract"] for row in rows)
     roles = Counter(row["learner_role"] for row in rows)
     figure, axes = plt.subplots(2, 2, figsize=(12, 8))
-    axes[0, 0].plot(labels, mean_rewards, color="#1769aa")
+    for contract in sorted(contracts, key=int):
+        selected = [row for row in rows if row["contract"] == contract]
+        x = [int(selected[i]["episode"]) for i in range(0, len(selected), window)]
+        for ax, field in ((axes[0, 0], "reward"), (axes[0, 1], "success")):
+            y = [sum(float(row[field]) for row in selected[i:i + window]) / len(selected[i:i + window]) for i in range(0, len(selected), window)]
+            ax.plot(x, y, label=f"{contract} (n={len(selected)})")
+            ax.legend()
     axes[0, 0].axhline(0, color="black", linewidth=0.8)
     axes[0, 0].set_title(f"Card-play reward per {window}-episode block")
     axes[0, 0].set_xlabel("episode")
@@ -190,12 +196,11 @@ def plot_declarer_cardplay(metrics_path: Path, output_path: Path, window: int) -
     figure, axes = plt.subplots(2, 2, figsize=(12, 8))
     axes[0, 0].plot(labels, mean_rewards, color="#1769aa")
     axes[0, 0].axhline(0, color="black", linewidth=0.8)
-    axes[0, 0].set_title(f"Declarer-team settlement per {window}-episode block")
+    axes[0, 0].set_title(f"Declarer reward by contract ({window}-episode blocks)")
     axes[0, 0].set_xlabel("episode")
-    axes[0, 0].set_ylabel("game points")
-    axes[0, 1].plot(labels, success_rates, color="#2e7d32")
+    axes[0, 0].set_ylabel("training reward")
     axes[0, 1].set_ylim(0, 1)
-    axes[0, 1].set_title("Declarer-team win rate")
+    axes[0, 1].set_title("Contract success rate")
     axes[0, 1].set_xlabel("episode")
     axes[0, 1].set_ylabel("share")
     axes[1, 0].plot(labels, mean_team_tricks, color="#ef6c00")

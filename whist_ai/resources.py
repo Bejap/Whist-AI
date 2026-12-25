@@ -40,6 +40,7 @@ def _gpu_status() -> tuple[float, float]:
         check=True,
         capture_output=True,
         text=True,
+        timeout=5,
     )
     rows = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if not rows:

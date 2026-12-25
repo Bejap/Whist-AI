@@ -27,7 +27,7 @@ def evaluate(episodes, seed, metrics_path, graph_path, checkpoint=None):
     rows = []
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
     with metrics_path.open("w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=["policy", "seed", "contract", "declarer", "dealer", "trump", "partner_suit", "team_tricks", "settlement", "success", "decisions"])
+        writer = csv.DictWriter(file, fieldnames=["policy", "seed", "contract", "declarer", "dealer", "trump", "partner_suit", "team_tricks", "training_reward", "success", "decisions"])
         writer.writeheader()
         for i in range(episodes):
             for label in labels:
@@ -44,7 +44,7 @@ def evaluate(episodes, seed, metrics_path, graph_path, checkpoint=None):
                 row = dict(policy=label, seed=seed+i, contract=game.current_bid,
                            declarer=declarer, dealer=game.dealer, trump=game.trump_suit,
                            partner_suit=game.partner_suit, team_tricks=tricks,
-                           settlement=settlement, success=int(tricks >= game.current_bid),
+                           training_reward=settlement, success=int(tricks >= game.current_bid),
                            decisions=len(controller.decisions))
                 writer.writerow(row)
                 file.flush()
@@ -52,13 +52,13 @@ def evaluate(episodes, seed, metrics_path, graph_path, checkpoint=None):
     graph_path.parent.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     for label in labels:
-        for ax, metric in zip(axes, ("settlement", "success")):
+        for ax, metric in zip(axes, ("training_reward", "success")):
             means = []
             for contract in (7, 8, 9):
                 values = [r[metric] for r in rows if r["policy"] == label and r["contract"] == contract]
                 means.append(sum(values) / len(values) if values else float("nan"))
             ax.plot((7, 8, 9), means, marker="o", label=label)
-    axes[0].set_ylabel("Mean declarer settlement")
+    axes[0].set_ylabel("Mean declarer training reward")
     axes[1].set_ylabel("Contract success rate")
     for ax in axes:
         ax.set_xlabel("Contract")
@@ -72,7 +72,7 @@ def evaluate(episodes, seed, metrics_path, graph_path, checkpoint=None):
         for contract in (7, 8, 9):
             selected = [r for r in rows if r["policy"] == label and r["contract"] == contract]
             if selected:
-                print(f"policy={label} contract={contract} n={len(selected)} settlement={sum(r['settlement'] for r in selected)/len(selected):.3f} success={sum(r['success'] for r in selected)/len(selected):.3f}")
+                print(f"policy={label} contract={contract} n={len(selected)} reward={sum(r['training_reward'] for r in selected)/len(selected):.3f} success={sum(r['success'] for r in selected)/len(selected):.3f}")
     print(f"metrics={metrics_path} graph={graph_path}")
 
 

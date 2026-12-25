@@ -1,175 +1,195 @@
-"""Train declarer card play against fixed rule-controlled teammates and opponents."""
-
+"""Bounded numeric declarer training with immutable, resumable checkpoints."""
 from __future__ import annotations
 
 import argparse
 import csv
+import os
+import signal
+import subprocess
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
+import psutil
 import torch
 
-from training.train import update_policy
 from training.plot_metrics import plot_declarer_cardplay
 from training.scenarios import declarer_team_tricks, make_scenario
-from whist_ai.engine import WhistGame
-from whist_ai.model import (
-    LearnedPolicy,
-    PolicyNetwork,
-    load_training_checkpoint,
-    save_checkpoint,
-)
+from training.train import update_policy
+from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE,
+                            OBSERVATION_VERSION, RULES_VERSION, LearnedPolicy,
+                            PolicyNetwork, load_training_checkpoint)
 from whist_ai.policies import RulePolicy
-from whist_ai.resources import wait_for_gpu, wait_for_memory
+from whist_ai.resources import _gpu_status
 from whist_ai.simulator import GameController
-
 
 POLICY_ROLE = "declarer_card_play"
 DEFAULT_CONTRACTS = (7, 8, 9)
 
 
-def parse_contracts(value: str) -> tuple[int, ...]:
+def parse_contracts(value):
     contracts = tuple(int(item.strip()) for item in value.split(",") if item.strip())
-    if not contracts or any(contract not in range(7, 14) for contract in contracts):
-        raise ValueError("contracts must be a comma-separated list of integers from 7 through 13")
+    if not contracts or len(set(contracts)) != len(contracts) or any(c not in range(7, 14) for c in contracts):
+        raise ValueError("contracts must be distinct integers from 7 through 13")
     return contracts
 
 
-def train(
-    episodes: int,
-    seed: int,
-    contracts: tuple[int, ...],
-    checkpoint: Path,
-    device: str,
-    update_epochs: int,
-    memory_limit: float,
-    memory_resume: float,
-    gpu_temperature_limit: float,
-    gpu_temperature_resume: float,
-    gpu_memory_limit: float,
-    metrics_path: Path,
-    graph_path: Path,
-    graph_every: int,
-) -> None:
-    torch.manual_seed(seed)
-    checkpoint_data = None
-    if checkpoint.exists():
-        network, checkpoint_data = load_training_checkpoint(checkpoint, device=device)
-        if checkpoint_data.get("policy_role") != POLICY_ROLE:
-            raise ValueError(
-                f"checkpoint must have policy_role={POLICY_ROLE!r}; start this curriculum with a fresh checkpoint"
-            )
-        print(f"resuming={checkpoint}")
+def resource_status(memory_limit, gpu_temperature_limit, gpu_memory_limit):
+    ram = psutil.virtual_memory()
+    temperature, vram = _gpu_status()
+    reason = None
+    if ram.percent >= memory_limit:
+        reason = "RAM limit"
+    elif temperature >= gpu_temperature_limit:
+        reason = "GPU temperature limit"
+    elif vram >= gpu_memory_limit:
+        reason = "GPU memory limit"
+    return ram.percent, temperature, vram, reason
+
+
+def save_snapshot(directory, network, optimizer, episode, config, reason):
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    path = directory / f"episode_{episode:09d}_{reason}_{stamp}.pt"
+    data = dict(model=network.state_dict(), optimizer=optimizer.state_dict(),
+                episode=episode, policy_role=POLICY_ROLE, config=config,
+                observation_size=OBSERVATION_SIZE, observation_version=OBSERVATION_VERSION,
+                action_space_version=ACTION_SPACE_VERSION, rules_version=RULES_VERSION,
+                torch_version=str(torch.__version__), torch_rng=torch.get_rng_state(),
+                cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+                saved_at=stamp, reason=reason)
+    # Each file is new: a failed write cannot damage an earlier snapshot.
+    # A power loss can leave this file incomplete, so resume validates loading it.
+    with path.open("xb") as stream:
+        torch.save(data, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    print(f"checkpoint={path} episode={episode} reason={reason}", flush=True)
+    return path
+
+
+def train(args):
+    if args.device.startswith("cuda") and not torch.cuda.is_available():
+        raise RuntimeError("CUDA requested but unavailable")
+    torch.set_num_threads(1)
+    torch.manual_seed(args.seed)
+    config = {"seed": args.seed, "contracts": list(args.contracts),
+              "update_epochs": args.update_epochs, "learning_rate": 0.0003,
+              "device": args.device, "scenario_version": 1}
+    episode = 0
+    if args.resume:
+        network, data = load_training_checkpoint(args.resume, device=args.device)
+        stored_config = dict(data.get("config", {}))
+        stored_config.pop("source_commit", None)
+        if data.get("policy_role") != POLICY_ROLE or stored_config != config:
+            raise ValueError("checkpoint role or training configuration is incompatible")
+        if "optimizer" not in data or "torch_rng" not in data:
+            raise ValueError("checkpoint lacks optimizer or random state")
+        episode = int(data["episode"])
+        torch.set_rng_state(data["torch_rng"].cpu())
+        if args.device.startswith("cuda"):
+            torch.cuda.set_rng_state_all(data["cuda_rng"])
     else:
-        network = PolicyNetwork().to(device)
-
-    policy = LearnedPolicy(network, device=device)
-    optimizer = torch.optim.Adam(network.parameters(), lr=3e-4)
-    start_episode = 0
-    if checkpoint_data is not None:
-        start_episode = int(checkpoint_data.get("episode", 0))
-        if "optimizer" in checkpoint_data:
-            optimizer.load_state_dict(checkpoint_data["optimizer"])
-
-    metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    exists = metrics_path.exists()
-    with metrics_path.open("a", newline="", encoding="utf-8") as metrics_file:
-        writer = csv.writer(metrics_file)
-        if not exists:
-            writer.writerow(
-                (
-                    "episode", "seed", "contract", "declarer", "learner_role",
-                    "hand_strength", "reward", "declarer_tricks", "team_tricks",
-                    "success", "decisions", "loss",
-                )
-            )
-        for episode in range(start_episode + 1, start_episode + episodes + 1):
-            wait_for_memory(memory_limit, memory_resume)
-            if device.startswith("cuda"):
-                wait_for_gpu(gpu_temperature_limit, gpu_temperature_resume, gpu_memory_limit)
-
-            game_seed = seed + episode - 1
-            game, declarer = make_scenario(episode - 1, seed, contracts)
-            contract = game.current_bid
-            hand = tuple(game.hands[declarer])
-
-            opponents = [
-                RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
-                for seat in range(4)
-            ]
-            opponents[declarer] = policy
-            controller = GameController(game, opponents)
-            rewards = controller.run()
-            reward = float(rewards[declarer])
-            loss = update_policy(policy, optimizer, reward, update_epochs)
-            team_tricks = declarer_team_tricks(game)
-            writer.writerow(
-                (
-                    episode,
-                    game_seed,
-                    contract,
-                    declarer,
-                    "declarer",
-                    sum(max(0, rank - 8) for _, rank in hand),
-                    reward,
-                    game.tricks_won[declarer],
-                    team_tricks,
-                    int(reward >= 0),
-                    len(controller.decisions),
-                    loss,
-                )
-            )
-            metrics_file.flush()
-            if episode == start_episode + 1 or episode % 100 == 0:
-                print(
-                    f"episode={episode} contract={contract} declarer={declarer} "
-                    f"reward={reward:+.1f} team_tricks={team_tricks} loss={loss:.4f}",
-                    flush=True,
-                )
-            if episode % 1000 == 0:
-                save_checkpoint(network, checkpoint, optimizer, episode, policy_role=POLICY_ROLE)
-            if episode % graph_every == 0:
+        network = PolicyNetwork().to(args.device)
+    start_episode = episode
+    optimizer = torch.optim.Adam(network.parameters(), lr=config["learning_rate"])
+    if args.resume:
+        optimizer.load_state_dict(data["optimizer"])
+    policy = LearnedPolicy(network, device=args.device)
+    args.run_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path = args.run_dir / "metrics.csv"
+    graph_path = args.run_dir / "progress.png"
+    checkpoints = args.run_dir / "checkpoints"
+    if metrics_path.exists():
+        raise FileExistsError("run directory already has metrics; use a new directory when resuming")
+    stop_requested = False
+    def request_stop(signum, frame):
+        nonlocal stop_requested
+        stop_requested = True
+        print("Stop requested; finishing current episode and saving.", flush=True)
+    signal.signal(signal.SIGINT, request_stop)
+    started = time.monotonic()
+    last_save = started
+    last_graph = started
+    last_episode = episode
+    reason = "complete"
+    safe_to_save = True
+    git = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+    config["source_commit"] = git.stdout.strip() if git.returncode == 0 else "unknown"
+    # source_commit is provenance, not a resumption configuration parameter.
+    if args.resume:
+        old_source = data["config"].get("source_commit")
+        config["source_commit"] = old_source
+    with metrics_path.open("x", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("episode", "seed", "contract", "declarer", "learner_role", "hand_strength", "reward", "declarer_tricks", "team_tricks", "success", "decisions", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds"))
+        stream.flush()
+        try:
+            for episode in range(last_episode + 1, last_episode + args.episodes + 1):
+                now = time.monotonic()
+                if stop_requested or (args.run_dir / "STOP").exists():
+                    reason = "requested"; break
+                if now - started >= args.max_seconds:
+                    reason = "deadline"; break
+                ram, temperature, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
+                if limit:
+                    reason = "resource_limit"
+                    print(f"Stopping: {limit}; RAM={ram:.1f}% GPU={temperature:.1f}C VRAM={vram:.1f}%", flush=True)
+                    break
+                safe_to_save = False
+                game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
+                hand = tuple(game.hands[declarer])
+                opponents = [RulePolicy(("conservative", "balanced", "aggressive")[seat % 3]) for seat in range(4)]
+                opponents[declarer] = policy
+                controller = GameController(game, opponents)
+                reward = float(controller.run()[declarer])
+                loss = update_policy(policy, optimizer, reward, args.update_epochs)
+                tricks = declarer_team_tricks(game)
+                writer.writerow((episode, args.seed + episode - 1, game.current_bid, declarer, "declarer", sum(max(0, r - 8) for _, r in hand), reward, game.tricks_won[declarer], tricks, int(tricks >= game.current_bid), len(controller.decisions), loss, ram, temperature, vram, round(time.monotonic() - started, 3)))
+                stream.flush()
+                last_episode = episode
+                safe_to_save = True
+                now = time.monotonic()
+                if episode % 50000 == 0 or now - last_save >= args.checkpoint_seconds:
+                    save_snapshot(checkpoints, network, optimizer, episode, config, "periodic")
+                    last_save = time.monotonic()
+                if episode % args.graph_every == 0 or now - last_graph >= args.graph_seconds:
+                    plot_declarer_cardplay(metrics_path, graph_path, window=100)
+                    last_graph = time.monotonic()
+                if episode % 100 == 0 or episode == 1:
+                    print(f"episode={episode} reward={reward:+.1f} RAM={ram:.1f}% GPU={temperature:.1f}C VRAM={vram:.1f}%", flush=True)
+        finally:
+            if safe_to_save:
+                save_snapshot(checkpoints, network, optimizer, last_episode, config, "final_" + reason)
+            else:
+                print("Episode interrupted mid-update; use an earlier checkpoint.", flush=True)
+            if last_episode > start_episode:
                 plot_declarer_cardplay(metrics_path, graph_path, window=100)
-
-    save_checkpoint(network, checkpoint, optimizer, start_episode + episodes, policy_role=POLICY_ROLE)
-    plot_declarer_cardplay(metrics_path, graph_path, window=100)
-    print(f"saved={checkpoint} metrics={metrics_path}")
+    print(f"finished episode={last_episode} reason={reason} seconds={time.monotonic()-started:.1f} metrics={metrics_path} graph={graph_path}", flush=True)
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--episodes", type=int, default=100_000)
-    parser.add_argument("--seed", type=int, default=150_000)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--resume", type=Path)
+    parser.add_argument("--episodes", type=int, default=1_000_000)
+    parser.add_argument("--seed", type=int, default=150000)
     parser.add_argument("--contracts", type=parse_contracts, default=DEFAULT_CONTRACTS)
-    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/declarer_cardplay_balanced_v1.pt"))
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--update-epochs", type=int, default=4)
-    parser.add_argument("--memory-limit", type=float, default=80.0)
-    parser.add_argument("--memory-resume", type=float, default=75.0)
-    parser.add_argument("--gpu-temperature-limit", type=float, default=80.0)
-    parser.add_argument("--gpu-temperature-resume", type=float, default=70.0)
-    parser.add_argument("--gpu-memory-limit", type=float, default=90.0)
-    parser.add_argument("--metrics", type=Path, default=Path("graphs/declarer_cardplay_balanced_v1_metrics.csv"))
-    parser.add_argument("--graph", type=Path, default=Path("graphs/declarer_cardplay_balanced_v1_progress.png"))
+    parser.add_argument("--memory-limit", type=float, default=80)
+    parser.add_argument("--gpu-temperature-limit", type=float, default=80)
+    parser.add_argument("--gpu-memory-limit", type=float, default=90)
+    parser.add_argument("--max-seconds", type=float, default=18900)
+    parser.add_argument("--checkpoint-seconds", type=float, default=1700)
+    parser.add_argument("--graph-seconds", type=float, default=300)
     parser.add_argument("--graph-every", type=int, default=1000)
     args = parser.parse_args()
-    if args.episodes <= 0 or args.update_epochs <= 0 or args.graph_every <= 0:
-        raise ValueError("episodes, update epochs, and graph frequency must be positive")
-    train(
-        args.episodes,
-        args.seed,
-        args.contracts,
-        args.checkpoint,
-        args.device,
-        args.update_epochs,
-        args.memory_limit,
-        args.memory_resume,
-        args.gpu_temperature_limit,
-        args.gpu_temperature_resume,
-        args.gpu_memory_limit,
-        args.metrics,
-        args.graph,
-        args.graph_every,
-    )
+    if min(args.episodes, args.update_epochs, args.max_seconds, args.checkpoint_seconds, args.graph_seconds, args.graph_every) <= 0 or args.checkpoint_seconds > 1800:
+        parser.error("durations and counts must be positive; checkpoint interval must be at most 1800 seconds")
+    if not 0 < args.memory_limit <= 80 or not 0 < args.gpu_temperature_limit <= 80 or not 0 < args.gpu_memory_limit <= 90:
+        parser.error("resource limits cannot exceed 80% RAM, 80 C, or 90% VRAM")
+    train(args)
 
 
 if __name__ == "__main__":

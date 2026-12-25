@@ -69,8 +69,10 @@ team success and mean settlement, reported separately for each contract.
 Do not resume the mixed-role checkpoint. Use a new checkpoint and metrics file
 for this curriculum so that role and objective boundaries are explicit.
 
-The A1 trainer is `training.train_declarer_cardplay`. The user-owned launch
-command is:
+The A1 trainer is `training.train_declarer_cardplay`. The current bounded
+user-owned launch and resume instructions are in `docs/10-training-handoff.md`.
+The historical command below is retained for context and must not be used with
+the new trainer:
 
 ```powershell
 .venv\Scripts\python.exe -u -m training.train_declarer_cardplay `
