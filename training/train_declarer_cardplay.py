@@ -133,9 +133,34 @@ def train(args):
                     reason = "deadline"; break
                 ram, temperature, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
                 if limit:
-                    reason = "resource_limit"
-                    print(f"Stopping: {limit}; RAM={ram:.1f}% GPU={temperature:.1f}C VRAM={vram:.1f}%", flush=True)
-                    break
+                    print(f"Paused: {limit}; RAM={ram:.1f}% GPU={temperature:.1f}C VRAM={vram:.1f}%", flush=True)
+                    save_snapshot(checkpoints, network, optimizer, last_episode, config, "paused")
+                    last_save = time.monotonic()
+                    while True:
+                        now = time.monotonic()
+                        if stop_requested or (args.run_dir / "STOP").exists():
+                            reason = "requested"
+                            break
+                        if now - started >= args.max_seconds:
+                            reason = "deadline"
+                            break
+                        if now - last_save >= args.checkpoint_seconds:
+                            save_snapshot(checkpoints, network, optimizer, last_episode, config, "periodic_pause")
+                            last_save = time.monotonic()
+                        time.sleep(min(getattr(args, "resource_poll_seconds", 15), max(0, args.max_seconds - (time.monotonic() - started))))
+                        ram, temperature, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
+                        if (limit is None and ram < max(0, args.memory_limit - 5)
+                                and temperature < max(0, args.gpu_temperature_limit - 10)
+                                and vram < max(0, args.gpu_memory_limit - 5)):
+                            print(f"Resuming: RAM={ram:.1f}% GPU={temperature:.1f}C VRAM={vram:.1f}%", flush=True)
+                            break
+                    if reason in ("requested", "deadline"):
+                        break
+                    # Check the wall clock and stop signal again before playing.
+                    if stop_requested or (args.run_dir / "STOP").exists():
+                        reason = "requested"; break
+                    if time.monotonic() - started >= args.max_seconds:
+                        reason = "deadline"; break
                 safe_to_save = False
                 game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
                 hand = tuple(game.hands[declarer])
@@ -184,10 +209,11 @@ def main():
     parser.add_argument("--checkpoint-seconds", type=float, default=1700)
     parser.add_argument("--graph-seconds", type=float, default=300)
     parser.add_argument("--graph-every", type=int, default=1000)
+    parser.add_argument("--resource-poll-seconds", type=float, default=15)
     args = parser.parse_args()
-    if min(args.episodes, args.update_epochs, args.max_seconds, args.checkpoint_seconds, args.graph_seconds, args.graph_every) <= 0 or args.checkpoint_seconds > 1800:
+    if min(args.episodes, args.update_epochs, args.max_seconds, args.checkpoint_seconds, args.graph_seconds, args.graph_every, args.resource_poll_seconds) <= 0 or args.checkpoint_seconds > 1800:
         parser.error("durations and counts must be positive; checkpoint interval must be at most 1800 seconds")
-    if not 0 < args.memory_limit <= 80 or not 0 < args.gpu_temperature_limit <= 80 or not 0 < args.gpu_memory_limit <= 90:
+    if not 5 < args.memory_limit <= 80 or not 10 < args.gpu_temperature_limit <= 80 or not 5 < args.gpu_memory_limit <= 90:
         parser.error("resource limits cannot exceed 80% RAM, 80 C, or 90% VRAM")
     train(args)
 

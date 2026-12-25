@@ -50,11 +50,21 @@ class BoundedTrainingTests(unittest.TestCase):
             self.assertEqual(load_training_checkpoint(resumed)[1]["episode"], 3)
 
     @patch("training.train_declarer_cardplay.resource_status", return_value=(81, 40, 10, "RAM limit"))
-    def test_resource_stop_saves_without_playing(self, resource):
+    def test_resource_pause_respects_deadline_and_saves(self, resource):
         with tempfile.TemporaryDirectory() as root:
-            train(arguments(root))
-            final = next((Path(root) / "checkpoints").glob("*final_resource_limit*.pt"))
+            train(arguments(root, max_seconds=0.1, resource_poll_seconds=0.005, checkpoint_seconds=0.01))
+            self.assertTrue(list((Path(root) / "checkpoints").glob("*paused*.pt")))
+            self.assertTrue(list((Path(root) / "checkpoints").glob("*periodic_pause*.pt")))
+            final = next((Path(root) / "checkpoints").glob("*final_deadline*.pt"))
             self.assertEqual(load_training_checkpoint(final)[1]["episode"], 0)
+
+    @patch("training.train_declarer_cardplay.resource_status", side_effect=[(81, 40, 10, "RAM limit"), (78, 40, 10, None), (70, 40, 10, None)])
+    def test_pause_resumes_only_after_hysteresis(self, resource):
+        with tempfile.TemporaryDirectory() as root:
+            train(arguments(root, episodes=1, resource_poll_seconds=0.001))
+            self.assertEqual(resource.call_count, 3)
+            final = next((Path(root) / "checkpoints").glob("*final_complete*.pt"))
+            self.assertEqual(load_training_checkpoint(final)[1]["episode"], 1)
 
     @patch("training.train_declarer_cardplay.resource_status", return_value=(70, 40, 10, None))
     def test_deadline_and_stop_file_save_without_playing(self, resource):

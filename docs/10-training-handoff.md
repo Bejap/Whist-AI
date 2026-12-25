@@ -6,8 +6,10 @@ Do not use old checkpoints as a starting point for this observation version.
 
 The declarer trainer writes distinct snapshots every 50,000 episodes and at
 most every 1,700 seconds, and a final snapshot when stopping. It checks RAM,
-GPU temperature and VRAM before each episode and stops rather than waiting if
-a limit is reached. The deadline and checkpoint interval are checked at episode
+GPU temperature and VRAM before each episode. At a limit it saves and pauses,
+polling every 15 seconds until RAM is below 75%, GPU temperature below 70 C,
+and VRAM below 85% with the default limits. Pause time counts toward the wall
+clock deadline; snapshots continue during the pause. The deadline and checkpoint interval are checked at episode
 boundaries; a running episode, graph or filesystem operation may delay them.
 Each snapshot contains model, optimizer, RNG state and configuration. Writes
 are exclusive but not atomic; after a crash, choose an earlier valid snapshot
