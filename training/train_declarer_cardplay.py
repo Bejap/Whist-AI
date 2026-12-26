@@ -77,10 +77,14 @@ def train(args):
               "update_epochs": args.update_epochs, "learning_rate": 0.0003,
               "device": args.device, "scenario_version": 1}
     episode = 0
+    initial_path = getattr(args, "init_from", None)
+    if args.resume and initial_path:
+        raise ValueError("choose resume or initialization, not both")
     if args.resume:
         network, data = load_training_checkpoint(args.resume, device=args.device)
         stored_config = dict(data.get("config", {}))
         stored_config.pop("source_commit", None)
+        stored_config.pop("initialization", None)
         if data.get("policy_role") != POLICY_ROLE or stored_config != config:
             raise ValueError("checkpoint role or training configuration is incompatible")
         if "optimizer" not in data or "torch_rng" not in data:
@@ -89,6 +93,11 @@ def train(args):
         torch.set_rng_state(data["torch_rng"].cpu())
         if args.device.startswith("cuda"):
             torch.cuda.set_rng_state_all(data["cuda_rng"])
+    elif initial_path:
+        network, initial_data = load_training_checkpoint(initial_path, device=args.device)
+        if initial_data.get("policy_role") != POLICY_ROLE or "initialization" not in initial_data:
+            raise ValueError("expected a migrated declarer initialization checkpoint")
+        config["initialization"] = {"path": str(initial_path), **initial_data["initialization"]}
     else:
         network = PolicyNetwork().to(args.device)
     start_episode = episode
@@ -120,6 +129,8 @@ def train(args):
     if args.resume:
         old_source = data["config"].get("source_commit")
         config["source_commit"] = old_source
+        if "initialization" in data["config"]:
+            config["initialization"] = data["config"]["initialization"]
     with metrics_path.open("x", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(("episode", "seed", "contract", "declarer", "learner_role", "hand_strength", "reward", "declarer_tricks", "team_tricks", "success", "decisions", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds"))
@@ -197,6 +208,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--init-from", type=Path, help="migrated v5 model; new optimizer and episode counter")
     parser.add_argument("--episodes", type=int, default=1_000_000)
     parser.add_argument("--seed", type=int, default=150000)
     parser.add_argument("--contracts", type=parse_contracts, default=DEFAULT_CONTRACTS)

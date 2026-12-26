@@ -30,6 +30,14 @@ For each completed trick, a player who played a non-lead suit is recorded as voi
 in the lead suit. This exposes legal public renonce information without exposing
 that player's remaining hand.
 
+Observation version 5 keeps the complete 584-value v4 prefix and appends the
+public Bordlaegger hand, the announced called-card rank (unknown/king/ace),
+and the ordered auction as up to 14 seat/action events. The called card is
+public after declaration; its holder remains hidden until the card is played.
+Only the declarer's publicly exposed Bordlaegger cards are added, never other
+players' unplayed hands. This encodes information; it does not train a policy
+for all contracts, seats or phases.
+
 ## Action masking
 
 Masks are mandatory. Invalid actions should be rejected in tests and never silently converted into another action during training, because silent replacement hides policy bugs.

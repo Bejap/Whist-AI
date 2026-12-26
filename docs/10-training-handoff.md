@@ -1,4 +1,4 @@
-# Training handoff: observation version 4
+# Training handoff: observation version 5
 
 The corrected patch is based on redesign commit d4e9b03. It hides the called
 card holder until the card is played and rejects old observation checkpoints.
@@ -17,10 +17,17 @@ if the newest cannot be loaded. The reward functions in phase 2 are training
 objectives and do not establish actual game-point settlement.
 
 The user clarified that Bordlaegger's hand is visible and all contracts play
-until all cards are played. The controller exposes that hand, but the neural
-encoder does not yet include it; add and version that input before training a
-Bordlaegger policy. The user prioritizes a balanced risk-sensitive reward over
+until all cards are played. Version 5 includes the exposed hand, the announced
+called card's rank, and ordered bidding history. The user prioritizes a balanced risk-sensitive reward over
 exact game-point settlement; label current reward metrics accordingly.
+
+For a new v5 experiment use `--init-from runs\migration_v5_01\candidate_187981_v5.pt`
+and a new run directory. This is a warm start with a fresh optimizer and episode
+counter, not a resumption of the v4 run. Resume a v5 run with `--resume` and
+its own checkpoint. Do not mix v4 and v5 metrics. The candidate is selected
+from the tested checkpoints, not a claim that it is the best possible policy.
+The current trainer still trains only numeric declarer card play; it does not
+train bidding, partner, defenders, or nolo/Paskrig.
 
 The resource guard stopped the real smoke test at episode 0 because RAM was
 85.4%, above the 80% limit. Free RAM and repeat a short test before a long run.

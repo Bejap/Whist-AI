@@ -72,6 +72,7 @@ class GameController:
             "dealer": game.dealer,
             "trump_suit": game.trump_suit,
             "partner_suit": game.partner_suit,
+            "called_card": game.partner_card,
             "declarer": game.declarer,
             "partner_revealed": partner_revealed,
             "partner_player": game.partner_player if partner_revealed else None,

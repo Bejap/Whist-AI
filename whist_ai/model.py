@@ -13,8 +13,10 @@ from torch.distributions import Categorical
 from .engine import BID_ORDER, Card
 from .policies import Policy
 
-OBSERVATION_SIZE = 584
-OBSERVATION_VERSION = 4
+LEGACY_OBSERVATION_SIZE = 584
+MAX_BID_EVENTS = 14  # At most ten distinct bids and four passes.
+OBSERVATION_SIZE = LEGACY_OBSERVATION_SIZE + 52 + 3 + MAX_BID_EVENTS * 44
+OBSERVATION_VERSION = 5
 ACTION_SPACE_VERSION = 1
 RULES_VERSION = 1
 PHASE_INDEX = {"bidding": 0, "choose_trump": 1, "choose_partner": 2, "play": 3}
@@ -93,6 +95,24 @@ def encode_observation(observation: dict[str, Any]) -> np.ndarray:
     action_index.update({bid: position + 1 for position, bid in enumerate(BID_ORDER)})
     for player, action in observation["bid_history"]:
         vector[index + player * 12 + action_index[action]] = 1.0
+    index = LEGACY_OBSERVATION_SIZE
+    for suit, rank in observation["bordlaegger_hand"] or ():
+        vector[index + suit * 13 + rank] = 1.0
+    index += 52
+    called_card = observation["called_card"]
+    if called_card is not None:
+        rank = called_card[1]
+        if rank not in (11, 12):
+            raise ValueError("called card must be a king or ace")
+        vector[index + (1 if rank == 11 else 2)] = 1.0
+    else:
+        vector[index] = 1.0
+    index += 3
+    history = observation["bid_history"]
+    if len(history) > MAX_BID_EVENTS:
+        raise ValueError("bidding history exceeds supported maximum")
+    for position, (player, action) in enumerate(history):
+        vector[index + position * 44 + player * 11 + action_index[action]] = 1.0
     return vector
 
 

@@ -13,6 +13,15 @@ The user confirmed that a player holding all four aces may call a king. The
 remaining details of legal partner-card selection and actual settlement still
 need confirmation against the exact Esmakker rules.
 
+Observation version 5 adds the exposed Bordlaegger hand, called-card rank and
+ordered auction. V4 checkpoints cannot be resumed directly in the v5 trainer.
+The explicit migration in `training.migrate_observation_v4` copies the v4
+weights and zero-initializes new inputs; it resets the optimizer and episode
+count and creates a new experiment, not an exact resume. Never migrate v3 or
+earlier checkpoints. Validation on the previously used 900000 evaluation set
+found all 1,152 rule/model rows identical for the original 187981 checkpoint
+and its migrated copy, before any v5 training.
+
 - [x] Rules engine and terminal settlement tests
 - [x] Public-information observation with card ownership and void suits
 - [x] Resumable checkpoints with optimizer state
