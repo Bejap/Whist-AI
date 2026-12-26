@@ -9,7 +9,7 @@ met and its artifacts are recorded.
 Observation version 4 hides the partner identity until the called card is
 played. Earlier checkpoints were trained with leaked information and cannot
 be resumed or evaluated as version 4; start a fresh experiment and baseline.
-The user confirmed that a player holding all four aces may call a king. The
+The user confirmed that a player holding all four aces must call a king. The
 remaining details of legal partner-card selection and actual settlement still
 need confirmation against the exact Esmakker rules.
 
@@ -18,9 +18,21 @@ ordered auction. V4 checkpoints cannot be resumed directly in the v5 trainer.
 The explicit migration in `training.migrate_observation_v4` copies the v4
 weights and zero-initializes new inputs; it resets the optimizer and episode
 count and creates a new experiment, not an exact resume. Never migrate v3 or
-earlier checkpoints. Validation on the previously used 900000 evaluation set
-found all 1,152 rule/model rows identical for the original 187981 checkpoint
-and its migrated copy, before any v5 training.
+earlier checkpoints. Before the opening-leader correction, a v5/rules-v1 copy
+produced the same 1,152 rule/model rows as the v4/rules-v1 source on the old
+evaluation set. The current rules-v2 migration is a weight-only warm start,
+not evidence of unchanged full-game behavior after the rule change.
+
+Rules version 2 corrects the first lead: the player after the dealer starts.
+All rules-v1 training and evaluation results are historical; they cannot be
+used to claim performance under the corrected rule. The v4-to-v5 migration is
+an explicit transfer of weights across this rule change, with a new optimizer
+and no claim of equivalent behavior. Evaluate before deciding whether to train.
+
+The bounded trainer also provides `--curriculum general` as an experimental
+mixed contract/role curriculum. Its separate paired evaluator is
+`training.evaluate_general`. This scaffolds all contracts and meaningful roles
+but does not by itself establish the specialist phase gates or train bidding.
 
 - [x] Rules engine and terminal settlement tests
 - [x] Public-information observation with card ownership and void suits

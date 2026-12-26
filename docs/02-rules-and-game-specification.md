@@ -21,6 +21,12 @@ Document and test:
 
 ## Design decision
 
+The user confirmed that the player immediately after the dealer leads the first
+trick in contract games, and that a declarer holding all four aces must call
+a king. Paskrig also starts with the player after the dealer. This correction
+is rules version 2. Models and evaluations from rules version 1 used the wrong
+opening leader and must not be compared as if trained under version 2.
+
 For numeric contracts the called partner card identifies the partner when it
 is played; before then its holder can infer their own role from their hand,
 but other players must not be given the hidden partner identity. This also

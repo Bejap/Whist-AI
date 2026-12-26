@@ -13,7 +13,7 @@ def migrate(source: Path, destination: Path):
     data = torch.load(source, map_location="cpu", weights_only=True)
     for key, value in {"observation_size": LEGACY_OBSERVATION_SIZE,
                        "observation_version": 4, "action_space_version": ACTION_SPACE_VERSION,
-                       "rules_version": RULES_VERSION, "policy_role": "declarer_card_play"}.items():
+                       "rules_version": 1, "policy_role": "declarer_card_play"}.items():
         if data.get(key) != value:
             raise ValueError(f"incompatible source {key}")
     state = dict(data["model"])
@@ -30,6 +30,8 @@ def migrate(source: Path, destination: Path):
               "rules_version": RULES_VERSION, "policy_role": "declarer_card_play",
               "episode": 0, "initialization": {"source": str(source), "source_episode": data.get("episode"),
                                                 "source_observation_version": 4,
+                                                "source_rules_version": 1,
+                                                "rules_change": "first leader is dealer plus one",
                                                 "optimizer": "reset"}}
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("xb") as stream:

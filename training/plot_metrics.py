@@ -220,6 +220,33 @@ def plot_declarer_cardplay(metrics_path: Path, output_path: Path, window: int) -
     plt.close(figure)
 
 
+def plot_general_cardplay(metrics_path: Path, output_path: Path) -> None:
+    with metrics_path.open(newline="", encoding="utf-8") as metrics_file:
+        rows = list(csv.DictReader(metrics_file))
+    if not rows:
+        raise ValueError(f"no card-play rows found in {metrics_path}")
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["contract"], row["learner_role"]), []).append(row)
+    labels = [f"{contract}\n{role}\nn={len(items)}" + ("*" if len(items) < 100 else "")
+              for (contract, role), items in groups.items()]
+    rewards = [sum(float(row["reward"]) for row in items) / len(items) for items in groups.values()]
+    success = [sum(float(row["success"]) for row in items) / len(items) for items in groups.values()]
+    figure, axes = plt.subplots(2, 1, figsize=(max(12, len(groups) * .55), 8), sharex=True)
+    axes[0].bar(range(len(groups)), rewards)
+    axes[0].axhline(0, color="black", linewidth=.8)
+    axes[0].set_ylabel("Mean training reward")
+    axes[1].bar(range(len(groups)), success)
+    axes[1].set_ylabel("Learner success rate")
+    axes[1].set_ylim(0, 1)
+    axes[1].set_xticks(range(len(groups)), labels, rotation=75, ha="right", fontsize=7)
+    figure.suptitle("Card play by contract and role (* fewer than 100 examples)")
+    figure.tight_layout()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(output_path, dpi=120)
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metrics", type=Path, default=Path("graphs/training_metrics.csv"))

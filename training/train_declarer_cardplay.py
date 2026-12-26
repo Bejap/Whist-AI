@@ -13,7 +13,8 @@ from pathlib import Path
 import psutil
 import torch
 
-from training.plot_metrics import plot_declarer_cardplay
+from training.plot_metrics import plot_declarer_cardplay, plot_general_cardplay
+from training.general_scenarios import make_general_scenario, scenario_outcome
 from training.scenarios import declarer_team_tricks, make_scenario
 from training.train import update_policy
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE,
@@ -52,7 +53,7 @@ def save_snapshot(directory, network, optimizer, episode, config, reason):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     path = directory / f"episode_{episode:09d}_{reason}_{stamp}.pt"
     data = dict(model=network.state_dict(), optimizer=optimizer.state_dict(),
-                episode=episode, policy_role=POLICY_ROLE, config=config,
+                episode=episode, policy_role=config.get("policy_role", POLICY_ROLE), config=config,
                 observation_size=OBSERVATION_SIZE, observation_version=OBSERVATION_VERSION,
                 action_space_version=ACTION_SPACE_VERSION, rules_version=RULES_VERSION,
                 torch_version=str(torch.__version__), torch_rng=torch.get_rng_state(),
@@ -76,6 +77,10 @@ def train(args):
     config = {"seed": args.seed, "contracts": list(args.contracts),
               "update_epochs": args.update_epochs, "learning_rate": 0.0003,
               "device": args.device, "scenario_version": 1}
+    general = getattr(args, "curriculum", "declarer") == "general"
+    if general:
+        config.update(curriculum="general", scenario_version=2, policy_role="general_card_play")
+    expected_role = config.get("policy_role", POLICY_ROLE)
     episode = 0
     initial_path = getattr(args, "init_from", None)
     if args.resume and initial_path:
@@ -85,7 +90,7 @@ def train(args):
         stored_config = dict(data.get("config", {}))
         stored_config.pop("source_commit", None)
         stored_config.pop("initialization", None)
-        if data.get("policy_role") != POLICY_ROLE or stored_config != config:
+        if data.get("policy_role") != expected_role or stored_config != config:
             raise ValueError("checkpoint role or training configuration is incompatible")
         if "optimizer" not in data or "torch_rng" not in data:
             raise ValueError("checkpoint lacks optimizer or random state")
@@ -133,7 +138,7 @@ def train(args):
             config["initialization"] = data["config"]["initialization"]
     with metrics_path.open("x", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("episode", "seed", "contract", "declarer", "learner_role", "hand_strength", "reward", "declarer_tricks", "team_tricks", "success", "decisions", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds"))
+        writer.writerow(("episode", "seed", "contract", "declarer", "learner_role", "hand_strength", "reward", "declarer_tricks", "team_tricks", "success", "decisions", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds", "learner_seat", "scenario_index", "rules_version", "observation_version"))
         stream.flush()
         try:
             for episode in range(last_episode + 1, last_episode + args.episodes + 1):
@@ -173,15 +178,24 @@ def train(args):
                     if time.monotonic() - started >= args.max_seconds:
                         reason = "deadline"; break
                 safe_to_save = False
-                game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
-                hand = tuple(game.hands[declarer])
+                if general:
+                    game, learner, role, deal_seed = make_general_scenario(episode - 1, args.seed)
+                    declarer = game.declarer
+                else:
+                    game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
+                    learner, role, deal_seed = declarer, "declarer", args.seed + episode - 1
+                hand = tuple(game.hands[learner])
                 opponents = [RulePolicy(("conservative", "balanced", "aggressive")[seat % 3]) for seat in range(4)]
-                opponents[declarer] = policy
+                opponents[learner] = policy
                 controller = GameController(game, opponents)
-                reward = float(controller.run()[declarer])
+                reward = float(controller.run()[learner])
                 loss = update_policy(policy, optimizer, reward, args.update_epochs)
-                tricks = declarer_team_tricks(game)
-                writer.writerow((episode, args.seed + episode - 1, game.current_bid, declarer, "declarer", sum(max(0, r - 8) for _, r in hand), reward, game.tricks_won[declarer], tricks, int(tricks >= game.current_bid), len(controller.decisions), loss, ram, temperature, vram, round(time.monotonic() - started, 3)))
+                if general:
+                    success, tricks = scenario_outcome(game, learner, role)
+                else:
+                    tricks = declarer_team_tricks(game)
+                    success = int(tricks >= game.current_bid)
+                writer.writerow((episode, deal_seed, game.current_bid, declarer, role, sum(max(0, r - 8) for _, r in hand), reward, game.tricks_won[declarer] if declarer is not None else "", tricks if tricks is not None else "", success, len(controller.decisions), loss, ram, temperature, vram, round(time.monotonic() - started, 3), learner, episode - 1, RULES_VERSION, OBSERVATION_VERSION))
                 stream.flush()
                 last_episode = episode
                 safe_to_save = True
@@ -190,7 +204,7 @@ def train(args):
                     save_snapshot(checkpoints, network, optimizer, episode, config, "periodic")
                     last_save = time.monotonic()
                 if episode % args.graph_every == 0 or now - last_graph >= args.graph_seconds:
-                    plot_declarer_cardplay(metrics_path, graph_path, window=100)
+                    (plot_general_cardplay(metrics_path, graph_path) if general else plot_declarer_cardplay(metrics_path, graph_path, window=100))
                     last_graph = time.monotonic()
                 if episode % 100 == 0 or episode == 1:
                     print(f"episode={episode} reward={reward:+.1f} RAM={ram:.1f}% GPU={temperature:.1f}C VRAM={vram:.1f}%", flush=True)
@@ -200,7 +214,7 @@ def train(args):
             else:
                 print("Episode interrupted mid-update; use an earlier checkpoint.", flush=True)
             if last_episode > start_episode:
-                plot_declarer_cardplay(metrics_path, graph_path, window=100)
+                (plot_general_cardplay(metrics_path, graph_path) if general else plot_declarer_cardplay(metrics_path, graph_path, window=100))
     print(f"finished episode={last_episode} reason={reason} seconds={time.monotonic()-started:.1f} metrics={metrics_path} graph={graph_path}", flush=True)
 
 
@@ -209,6 +223,7 @@ def main():
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--init-from", type=Path, help="migrated v5 model; new optimizer and episode counter")
+    parser.add_argument("--curriculum", choices=("declarer", "general"), default="declarer")
     parser.add_argument("--episodes", type=int, default=1_000_000)
     parser.add_argument("--seed", type=int, default=150000)
     parser.add_argument("--contracts", type=parse_contracts, default=DEFAULT_CONTRACTS)

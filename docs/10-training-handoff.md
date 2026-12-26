@@ -1,8 +1,9 @@
 # Training handoff: observation version 5
 
 The corrected patch is based on redesign commit d4e9b03. It hides the called
-card holder until the card is played and rejects old observation checkpoints.
-Do not use old checkpoints as a starting point for this observation version.
+card holder until the card is played. Direct loading of incompatible checkpoints
+is rejected. Only the explicit v4/rules-v1 weight migration described below is
+supported; never initialize from observation version 3 or earlier.
 
 The declarer trainer writes distinct snapshots every 50,000 episodes and at
 most every 1,700 seconds, and a final snapshot when stopping. It checks RAM,
@@ -21,30 +22,53 @@ until all cards are played. Version 5 includes the exposed hand, the announced
 called card's rank, and ordered bidding history. The user prioritizes a balanced risk-sensitive reward over
 exact game-point settlement; label current reward metrics accordingly.
 
-For a new v5 experiment use `--init-from runs\migration_v5_01\candidate_187981_v5.pt`
+For a new rules-v2 experiment use `--init-from runs\migration_v5_rules2_01\candidate_187981.pt`
 and a new run directory. This is a warm start with a fresh optimizer and episode
 counter, not a resumption of the v4 run. Resume a v5 run with `--resume` and
 its own checkpoint. Do not mix v4 and v5 metrics. The candidate is selected
 from the tested checkpoints, not a claim that it is the best possible policy.
-The current trainer still trains only numeric declarer card play; it does not
-train bidding, partner, defenders, or nolo/Paskrig.
+The default curriculum still trains only numeric declarer card play. The new
+`--curriculum general` trains card play for numeric contracts 7–13 in declarer,
+partner and defender roles, all three nolo contracts in declarer and defender
+roles, and Paskrig as an individual. It does not train bidding or declarations.
+It uses deterministic fixed-contract scenarios, frozen rule opponents, and
+the existing terminal training reward; neither official settlement nor all
+special-contract rules are established by this scaffold.
 
-The resource guard stopped the real smoke test at episode 0 because RAM was
-85.4%, above the 80% limit. Free RAM and repeat a short test before a long run.
-CUDA is unavailable in the installed PyTorch; use CPU unless that changes.
+Initial rules-v2 checks compared the migrated candidate against the rule
+baseline on 576 fixed deals at each of seeds 900000000 and 901000000 for
+declarer 7–9. Both CSV/graph pairs are in `runs/rules2_numeric_baseline_01`.
+The general baseline in `runs/general_rules2_baseline_02` uses 840 fixed deals
+at seed 1020000000, only 30 per contract/role, so groups are exploratory and
+marked as low sample. The matching `_01` is an earlier rendering of the same
+cases without the low-sample marker.
+`runs/general_baseline_01` and `runs/general_smoke_01` predate the rule fix and
+must not be treated as results under rules v2.
+
+For comparable general evaluations, use `training.evaluate_general` with the
+same `--episodes 840` and `--seed 1020000000`, a checkpoint, and a fresh CSV
+and graph path per snapshot. This is a small initial benchmark: reserve a
+second unseen seed range and increase samples before selecting a best model.
+
+The rules-v2 general smoke test completed 28 episodes, one per contract/role.
+The earlier resource guard test stopped at episode 0 at 85.4% RAM; available
+memory can change, so the guard remains active. CUDA was unavailable in the
+installed PyTorch; use CPU unless that changes. The following is an experimental
+mixed-role run, not a claim that the full curriculum has passed its gates:
 
 ```powershell
-py -3.12 -u -m training.train_declarer_cardplay --run-dir runs\trial_01 --episodes 1000000 --device cpu --memory-limit 80 --gpu-temperature-limit 80 --gpu-memory-limit 90 --max-seconds 18900
+py -3.12 -u -m training.train_declarer_cardplay --curriculum general --init-from runs\migration_v5_rules2_01\candidate_187981.pt --run-dir runs\general_01 --seed 3000000 --episodes 1000000 --device cpu --memory-limit 80 --gpu-temperature-limit 80 --gpu-memory-limit 90 --max-seconds 18900
 ```
 
 The directory must be new. Stop safely with Ctrl+C or create a file named STOP
 in the run directory; the current episode finishes before the final save.
-Resume in a new run directory with the original seed, contracts, device and
-update epochs, adding `--resume PATH_TO_CHECKPOINT`. Evaluation is manual, not
-automatic: use `python -m training.evaluate_declarer --episodes 576 --seed
-900000 --checkpoint PATH_TO_CHECKPOINT --metrics NEW_EVAL.csv --graph
-NEW_EVAL.png` for each snapshot, keeping the seed and episode count fixed and
-the output paths distinct. This reports training reward, not official points.
+Resume in a new run directory with the original curriculum, seed, contracts,
+device and update epochs, replacing `--init-from` with `--resume PATH_TO_CHECKPOINT`.
+Evaluation is manual, not automatic. For the general curriculum use
+`python -m training.evaluate_general --episodes 840 --seed 1020000000
+--checkpoint PATH_TO_CHECKPOINT --metrics NEW_EVAL.csv --graph NEW_EVAL.png`
+for each snapshot, keeping seed and episode count fixed and paths distinct.
+This reports training reward, not official points.
 Small groups are not reliable evidence; compare multiple independent seed sets.
 
 First train declarer card play for 7, 8 and 9;

@@ -119,7 +119,7 @@ class ObservationV5Tests(unittest.TestCase):
             new = Path(root) / "new.pt"
             torch.save(dict(model=state, observation_size=LEGACY_OBSERVATION_SIZE,
                             observation_version=4, action_space_version=ACTION_SPACE_VERSION,
-                            rules_version=RULES_VERSION, policy_role="declarer_card_play", episode=50), old)
+                            rules_version=1, policy_role="declarer_card_play", episode=50), old)
             migrate(old, new)
             migrated, data = load_training_checkpoint(new)
             self.assertEqual(data["observation_version"], OBSERVATION_VERSION)

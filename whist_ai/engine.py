@@ -79,7 +79,7 @@ class WhistGame:
         self.declarer = declarer
         self.passed_players = set()
         if normalized in NOLO_BIDS:
-            self._start_tricks(declarer)
+            self._start_tricks((self.dealer + 1) % 4)
             return
         if trump_suit not in range(4):
             raise GameStateError("a numeric fixed contract requires a trump suit")
@@ -92,7 +92,7 @@ class WhistGame:
         self.partner_player = next(
             seat for seat, hand in enumerate(self.hands) if self.partner_card in hand
         )
-        self._start_tricks(declarer)
+        self._start_tricks((self.dealer + 1) % 4)
 
     def bid(self, player: int, bid: int | str) -> None:
         self._require_turn(player)
@@ -150,7 +150,7 @@ class WhistGame:
         self.partner_player = next(
             seat for seat, hand in enumerate(self.hands) if self.partner_card in hand
         )
-        self._start_tricks(self.declarer)
+        self._start_tricks((self.dealer + 1) % 4)
 
     def legal_cards(self, player: int) -> tuple[Card, ...]:
         self._require_turn(player)
@@ -198,7 +198,7 @@ class WhistGame:
 
     def _start_contract(self) -> None:
         if self.current_bid in NOLO_BIDS:
-            self._start_tricks(self.declarer)
+            self._start_tricks((self.dealer + 1) % 4)
         else:
             self.phase = "choose_trump"
             self.current_player = self.declarer

@@ -1,0 +1,118 @@
+import csv
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest.mock import patch
+
+from training.general_scenarios import SCENARIOS, make_general_scenario, scenario_outcome
+from training.evaluate_general import evaluate
+from training.train_declarer_cardplay import train
+from tests.test_bounded_training import arguments
+from whist_ai.engine import WhistGame
+from whist_ai.model import PolicyNetwork, load_training_checkpoint, save_checkpoint
+from whist_ai.policies import RulePolicy
+from whist_ai.simulator import GameController
+
+
+class GeneralScenariosTests(unittest.TestCase):
+    def test_all_contracts_and_meaningful_roles_are_covered(self):
+        self.assertEqual(len(SCENARIOS), 28)
+        found = Counter()
+        for index in range(len(SCENARIOS) * 2):
+            game, seat, role, deal_seed = make_general_scenario(index, 10000000)
+            again, again_seat, again_role, again_seed = make_general_scenario(index, 10000000)
+            self.assertEqual((game.hands, seat, role, deal_seed), (again.hands, again_seat, again_role, again_seed))
+            found[(game.current_bid, role)] += 1
+            if role == "partner":
+                self.assertEqual(seat, game.partner_player)
+                self.assertNotEqual(seat, game.declarer)
+                self.assertIn(game.partner_card, game.hands[seat])
+            elif role == "defender":
+                self.assertNotIn(seat, {game.declarer, game.partner_player})
+            controller = GameController(game, [RulePolicy()] * 4)
+            controller.run()
+            self.assertEqual(sum(game.tricks_won), 13)
+            success, team = scenario_outcome(game, seat, role)
+            self.assertIn(success, (0, 1))
+            if game.current_bid == "paskrig":
+                self.assertIsNone(team)
+                self.assertEqual(success, int(game.tricks_won[seat] == min(game.tricks_won)))
+        self.assertEqual(set(found), set(SCENARIOS))
+        self.assertEqual(set(found.values()), {2})
+
+    def test_four_aces_requires_king_in_normal_declaration(self):
+        game = WhistGame(seed=19)
+        declarer = game.current_player
+        for suit in range(4):
+            ace = (suit, 12)
+            owner = next(seat for seat, hand in enumerate(game.hands) if ace in hand)
+            if owner != declarer:
+                replacement = next(card for card in game.hands[declarer] if card[1] != 12)
+                game.hands[declarer].remove(replacement)
+                game.hands[owner].remove(ace)
+                game.hands[declarer].append(ace)
+                game.hands[owner].append(replacement)
+        game.bid(declarer, 7)
+        for _ in range(3):
+            game.pass_bid(game.current_player)
+        game.choose_trump(declarer, 0)
+        game.choose_partner_suit(declarer, 1)
+        self.assertEqual(game.partner_card, (1, 11))
+
+    def test_player_after_dealer_leads_every_fixed_contract(self):
+        for dealer in range(4):
+            for contract in (*range(7, 14), "sol", "ren sol", "bordlaegger", "paskrig"):
+                game = WhistGame(seed=19, dealer=dealer)
+                game.start_fixed_contract(contract, declarer=(dealer + 2) % 4, trump_suit=0, partner_suit=1)
+                self.assertEqual(game.current_player, (dealer + 1) % 4, (dealer, contract))
+
+    def test_player_after_dealer_leads_after_auction(self):
+        for contract in (7, "sol", "ren sol", "bordlaegger"):
+            game = WhistGame(seed=19, dealer=0)
+            game.pass_bid(1)
+            declarer = game.current_player
+            game.bid(declarer, contract)
+            game.pass_bid(game.current_player)
+            game.pass_bid(game.current_player)
+            if isinstance(contract, int):
+                game.choose_trump(declarer, 0)
+                game.choose_partner_suit(declarer, 1)
+            self.assertEqual(game.current_player, 1)
+
+    @patch("training.train_declarer_cardplay.resource_status", return_value=(70, 40, 10, None))
+    def test_general_training_saves_and_resumes_with_separate_role(self, resource):
+        with tempfile.TemporaryDirectory() as root:
+            first = Path(root) / "first"
+            train(arguments(first, curriculum="general", episodes=2))
+            final = next((first / "checkpoints").glob("*final_*.pt"))
+            _, data = load_training_checkpoint(final)
+            self.assertEqual(data["policy_role"], "general_card_play")
+            self.assertEqual(data["episode"], 2)
+            second = Path(root) / "second"
+            train(arguments(second, curriculum="general", resume=final, episodes=1))
+            resumed = next((second / "checkpoints").glob("*final_*.pt"))
+            self.assertEqual(load_training_checkpoint(resumed)[1]["episode"], 3)
+
+    @patch("training.evaluate_general._gpu_status", return_value=(40, 10))
+    @patch("training.evaluate_general.psutil.virtual_memory")
+    def test_paired_evaluation_uses_same_scenarios_and_refuses_overwrite(self, memory, gpu):
+        memory.return_value.percent = 70
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            checkpoint = path / "model.pt"
+            save_checkpoint(PolicyNetwork(), checkpoint, policy_role="general_card_play")
+            metrics, graph = path / "eval.csv", path / "eval.png"
+            evaluate(checkpoint, len(SCENARIOS), 1000000000, metrics, graph)
+            with metrics.open(encoding="utf-8", newline="") as file:
+                rows = list(csv.DictReader(file))
+            self.assertEqual(len(rows), len(SCENARIOS) * 2)
+            for rule, model in zip(rows[::2], rows[1::2]):
+                self.assertEqual(rule["policy"], "rule")
+                self.assertEqual(model["policy"], "model")
+                for key in ("scenario_index", "deal_seed", "contract", "role", "learner_seat", "declarer"):
+                    self.assertEqual(rule[key], model[key])
+            self.assertTrue(graph.exists())
+            self.assertTrue((path / "eval_summary.csv").exists())
+            with self.assertRaises(FileExistsError):
+                evaluate(checkpoint, len(SCENARIOS), 1000000000, metrics, graph)
