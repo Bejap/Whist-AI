@@ -100,6 +100,16 @@ class GeneralScenariosTests(unittest.TestCase):
             train(arguments(second, curriculum="general", resume=final, episodes=1))
             resumed = next((second / "checkpoints").glob("*final_*.pt"))
             self.assertEqual(load_training_checkpoint(resumed)[1]["episode"], 3)
+            third = Path(root) / "mixed"
+            train(arguments(third, curriculum="general", init_from=final, opponents="mixed", episodes=1))
+            warm = next((third / "checkpoints").glob("*final_*.pt"))
+            warm_data = load_training_checkpoint(warm)[1]
+            self.assertEqual(warm_data["episode"], 1)
+            self.assertEqual(warm_data["config"]["opponents"], "mixed")
+            self.assertEqual(warm_data["config"]["initialization"]["source_episode"], 2)
+            self.assertEqual(warm_data["config"]["initialization"]["optimizer"], "reset")
+            with self.assertRaisesRegex(ValueError, "configuration"):
+                train(arguments(Path(root) / "mismatch", curriculum="general", resume=final, opponents="mixed"))
 
     @patch("training.evaluate_general._gpu_status", return_value=(40, 10))
     @patch("training.evaluate_general.psutil.virtual_memory")
@@ -123,3 +133,10 @@ class GeneralScenariosTests(unittest.TestCase):
             self.assertTrue((path / "eval_summary.csv").exists())
             with self.assertRaises(FileExistsError):
                 evaluate(checkpoint, len(SCENARIOS), 1000000000, metrics, graph)
+            tactical_metrics, tactical_graph = path / "tactical.csv", path / "tactical.png"
+            evaluate(checkpoint, len(SCENARIOS), 1000000000, tactical_metrics, tactical_graph,
+                     baseline="tactical", table_opponents="tactical")
+            with tactical_metrics.open(encoding="utf-8", newline="") as file:
+                tactical_rows = list(csv.DictReader(file))
+            self.assertTrue(all(row["table_opponents"] == "tactical" for row in tactical_rows))
+            self.assertTrue(all(row["policy_name"] == "tactical" for row in tactical_rows if row["policy"] == "rule"))

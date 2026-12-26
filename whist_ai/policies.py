@@ -57,6 +57,10 @@ class RulePolicy(Policy):
         # Keep ordinary hands around 7-9; reserve high contracts for genuinely
         # strong hands instead of treating length as several extra tricks.
         strength = points + max(0, longest_suit - 4)
+        # Check nolo before rejecting weak high-card hands: these are precisely
+        # the hands that can plausibly avoid taking tricks.
+        if aces == 0 and points <= 4 and longest_suit <= 4 and "sol" in legal_bids:
+            return "sol"
         minimum_strength = {"conservative": 16, "balanced": 14, "aggressive": 12}[self.style]
         if strength < minimum_strength:
             return "pass" if "pass" in legal_bids else legal_bids[0]
@@ -66,9 +70,6 @@ class RulePolicy(Policy):
         elif self.style == "aggressive":
             target = min(13, target + 1)
 
-        # A low-ace hand is a plausible Sol candidate when it is still legal.
-        if aces == 0 and points <= 4 and longest_suit <= 4 and "sol" in legal_bids:
-            return "sol"
         numeric = [bid for bid in legal_bids if isinstance(bid, int) and bid <= target]
         if numeric:
             return max(numeric)
@@ -91,3 +92,58 @@ class ConservativePolicy(RulePolicy):
 
     def choose_bid(self, observation, legal_bids):
         return super().choose_bid(observation, legal_bids)
+
+
+class TacticalPolicy(RulePolicy):
+    """Card-play baseline using only the player's public observation and hand.
+
+    Its strength is an empirical question; it is not assumed to beat RulePolicy.
+    """
+
+    def choose_card(self, observation, legal_cards):
+        if not legal_cards:
+            raise ValueError("a card decision requires at least one legal card")
+        trick = observation["trick_cards"]
+        bid = observation["current_bid"]
+        nolo = bid in {"sol", "ren sol", "bordlaegger", "paskrig"}
+        player = observation["player"]
+        declarer = observation["declarer"]
+        avoid = bid == "paskrig" or (nolo and player == declarer)
+        trump = observation["trump_suit"]
+
+        def rank(card):
+            return -1 if nolo and card[1] == 12 else card[1]
+
+        def cost(card):
+            return (int(trump is not None and card[0] == trump), rank(card), card[0])
+
+        if not trick:
+            if avoid:
+                return min(legal_cards, key=cost)
+            return max(legal_cards, key=lambda card: (rank(card), -int(card[0] == trump), -card[0]))
+        lead = trick[0][1][0]
+
+        def strength(card):
+            suit = card[0]
+            return (2 if trump is not None and suit == trump else 1 if suit == lead else 0, rank(card))
+
+        winning_player, winning_card = max(trick, key=lambda item: strength(item[1]))
+        winning_strength = strength(winning_card)
+        winners = [card for card in legal_cards if strength(card) > winning_strength]
+        losers = [card for card in legal_cards if strength(card) <= winning_strength]
+        if avoid:
+            return max(losers, key=cost) if losers else min(legal_cards, key=strength)
+
+        partner = observation.get("partner_player")
+        called = observation.get("called_card")
+        if partner is None and called in observation["hand"]:
+            partner = player
+        team = {declarer, partner} - {None}
+        # A player outside the declarer's team knows it only after the partner
+        # is public or if they themselves hold the called card.
+        known_team_winning = bool(not nolo and partner is not None and
+                                  ((player in team and winning_player in team) or
+                                   (player not in team and winning_player not in team)))
+        if known_team_winning:
+            return min(legal_cards, key=cost)
+        return min(winners, key=cost) if winners else min(legal_cards, key=cost)

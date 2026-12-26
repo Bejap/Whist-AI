@@ -80,6 +80,28 @@ The historical mixed-role trainer is diagnostic only. It rotates one policy
 through declarer, partner, and defender roles and mixes every contract; its
 overall success rate must not be used as evidence that declarer play works.
 
+## Competitive-strength evaluation and next opponent curriculum
+
+The original RulePolicy card baseline simply plays its highest-ranked legal
+card. `TacticalPolicy` is a new, observation-only candidate baseline that
+accounts for the current trick, trump, avoiding tricks, and known teammates.
+It uses no hidden hands. In paired tests at seeds 1040000000 and 1050000000,
+100 deals per contract/role, tactical had higher mean training reward than the
+old rule policy in 25 of 28 groups on each seed. The 50000 mixed-role model
+had higher reward than tactical in only 3 of 28 groups on each seed. These are
+early benchmarks, not evidence of human-level strength. In those two tests
+both policies occupied the same evaluated seat on the same deals, while the
+other seats used the old rule policy. `runs/tactical_table_01` separately
+evaluates the model with tactical policies in the other three seats.
+
+The current user-launched run continues with its original rule opponents. For
+a separate subsequent experiment, `--curriculum general --opponents mixed`
+trains against a deterministic mix of the old rule and tactical opponents.
+`--init-from` accepts a compatible general checkpoint as a weight-only warm
+start with a new optimizer, episode counter, metrics and experiment directory;
+this is not an exact resume. Compare candidate checkpoints on fixed deals with
+both rule and tactical tables, and do not select the newest automatically.
+
 ### Phase A1: numeric declarer foundation
 
 Start with numeric contracts 7, 8, and 9. Rotate declarer seat, dealer, deal

@@ -72,6 +72,18 @@ for each snapshot, keeping seed and episode count fixed and paths distinct.
 This reports training reward, not official points.
 Small groups are not reliable evidence; compare multiple independent seed sets.
 
+The stronger-opponent stage is a separate experiment after the current run:
+use `--curriculum general --opponents mixed --init-from PATH_TO_SELECTED_CHECKPOINT`
+with a new `--run-dir` and a distinct training seed such as 200000000. This
+copies the selected policy weights and resets the optimizer and episode count.
+For a true resume of that new run, preserve `--opponents mixed` and the seed,
+and use `--resume` with one of its checkpoints in another new run directory.
+Benchmark against the tactical baseline with `training.evaluate_general`
+using `--baseline tactical --table-opponents tactical`; keep seed, sample count,
+and output paths fixed across checkpoint comparisons except for unique paths.
+The tactical policy has outperformed the original rule policy on the initial
+benchmarks, but it is not a human-level opponent by assumption.
+
 First train declarer card play for 7, 8 and 9;
 the auction, trump and partner selection are fixed in that first stage. Later
 stages cover 10–13, all nolo contracts and Paskrig, partner and defender play,

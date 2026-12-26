@@ -20,7 +20,7 @@ from training.train import update_policy
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE,
                             OBSERVATION_VERSION, RULES_VERSION, LearnedPolicy,
                             PolicyNetwork, load_training_checkpoint)
-from whist_ai.policies import RulePolicy
+from whist_ai.policies import RulePolicy, TacticalPolicy
 from whist_ai.resources import _gpu_status
 from whist_ai.simulator import GameController
 
@@ -78,8 +78,13 @@ def train(args):
               "update_epochs": args.update_epochs, "learning_rate": 0.0003,
               "device": args.device, "scenario_version": 1}
     general = getattr(args, "curriculum", "declarer") == "general"
+    opponent_style = getattr(args, "opponents", "rule")
+    if opponent_style != "rule" and not general:
+        raise ValueError("tactical opponents are supported only in the general curriculum")
     if general:
         config.update(curriculum="general", scenario_version=2, policy_role="general_card_play")
+    if opponent_style != "rule":
+        config["opponents"] = opponent_style
     expected_role = config.get("policy_role", POLICY_ROLE)
     episode = 0
     initial_path = getattr(args, "init_from", None)
@@ -100,9 +105,14 @@ def train(args):
             torch.cuda.set_rng_state_all(data["cuda_rng"])
     elif initial_path:
         network, initial_data = load_training_checkpoint(initial_path, device=args.device)
-        if initial_data.get("policy_role") != POLICY_ROLE or "initialization" not in initial_data:
-            raise ValueError("expected a migrated declarer initialization checkpoint")
-        config["initialization"] = {"path": str(initial_path), **initial_data["initialization"]}
+        source_role = initial_data.get("policy_role")
+        if source_role == POLICY_ROLE and "initialization" in initial_data:
+            config["initialization"] = {"path": str(initial_path), **initial_data["initialization"]}
+        elif general and source_role == "general_card_play":
+            config["initialization"] = {"path": str(initial_path), "source_episode": initial_data.get("episode"),
+                                        "source_role": source_role, "optimizer": "reset"}
+        else:
+            raise ValueError("expected a compatible migrated declarer or general card-play checkpoint")
     else:
         network = PolicyNetwork().to(args.device)
     start_episode = episode
@@ -185,7 +195,12 @@ def train(args):
                     game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
                     learner, role, deal_seed = declarer, "declarer", args.seed + episode - 1
                 hand = tuple(game.hands[learner])
-                opponents = [RulePolicy(("conservative", "balanced", "aggressive")[seat % 3]) for seat in range(4)]
+                opponents = [
+                    TacticalPolicy() if opponent_style == "tactical" or
+                    (opponent_style == "mixed" and (episode + seat) % 2 == 0)
+                    else RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
+                    for seat in range(4)
+                ]
                 opponents[learner] = policy
                 controller = GameController(game, opponents)
                 reward = float(controller.run()[learner])
@@ -224,6 +239,7 @@ def main():
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--init-from", type=Path, help="migrated v5 model; new optimizer and episode counter")
     parser.add_argument("--curriculum", choices=("declarer", "general"), default="declarer")
+    parser.add_argument("--opponents", choices=("rule", "tactical", "mixed"), default="rule")
     parser.add_argument("--episodes", type=int, default=1_000_000)
     parser.add_argument("--seed", type=int, default=150000)
     parser.add_argument("--contracts", type=parse_contracts, default=DEFAULT_CONTRACTS)
