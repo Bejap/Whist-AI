@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import os
+import random
 import signal
 import subprocess
 import time
@@ -79,12 +81,31 @@ def train(args):
               "device": args.device, "scenario_version": 1}
     general = getattr(args, "curriculum", "declarer") == "general"
     opponent_style = getattr(args, "opponents", "rule")
+    league_paths = [Path(path).resolve() for path in getattr(args, "league_checkpoints", None) or []]
+    if opponent_style == "league" and not 1 <= len(league_paths) <= 4:
+        raise ValueError("league requires one to four frozen checkpoints")
+    if len(set(league_paths)) != len(league_paths):
+        raise ValueError("league checkpoint paths must be distinct")
+    if opponent_style != "league" and league_paths:
+        raise ValueError("league checkpoints require --opponents league")
     if opponent_style != "rule" and not general:
         raise ValueError("tactical opponents are supported only in the general curriculum")
     if general:
         config.update(curriculum="general", scenario_version=2, policy_role="general_card_play")
     if opponent_style != "rule":
         config["opponents"] = opponent_style
+    frozen_policies = []
+    if league_paths:
+        league_info = []
+        for path in league_paths:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            frozen_network, frozen_data = load_training_checkpoint(path, device="cpu")
+            if frozen_data.get("policy_role") != "general_card_play":
+                raise ValueError("league checkpoints must be compatible general card-play models")
+            frozen_network.eval()
+            frozen_policies.append(LearnedPolicy(frozen_network, device="cpu", deterministic=True))
+            league_info.append({"path": str(path), "sha256": digest, "episode": frozen_data.get("episode")})
+        config["league"] = league_info
     expected_role = config.get("policy_role", POLICY_ROLE)
     episode = 0
     initial_path = getattr(args, "init_from", None)
@@ -195,15 +216,21 @@ def train(args):
                     game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
                     learner, role, deal_seed = declarer, "declarer", args.seed + episode - 1
                 hand = tuple(game.hands[learner])
-                opponents = [
-                    TacticalPolicy() if opponent_style == "tactical" or
-                    (opponent_style == "mixed" and (episode + seat) % 2 == 0)
-                    else RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
-                    for seat in range(4)
-                ]
+                opponents = []
+                for seat in range(4):
+                    if opponent_style == "league":
+                        selector = random.Random((args.seed << 32) + episode * 4 + seat)
+                        opponent = TacticalPolicy() if selector.randrange(2) == 0 else selector.choice(frozen_policies)
+                    elif opponent_style == "tactical" or (opponent_style == "mixed" and (episode + seat) % 2 == 0):
+                        opponent = TacticalPolicy()
+                    else:
+                        opponent = RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
+                    opponents.append(opponent)
                 opponents[learner] = policy
                 controller = GameController(game, opponents)
                 reward = float(controller.run()[learner])
+                for frozen in frozen_policies:
+                    frozen.clear_transitions()
                 loss = update_policy(policy, optimizer, reward, args.update_epochs)
                 if general:
                     success, tricks = scenario_outcome(game, learner, role)
@@ -239,7 +266,8 @@ def main():
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--init-from", type=Path, help="migrated v5 model; new optimizer and episode counter")
     parser.add_argument("--curriculum", choices=("declarer", "general"), default="declarer")
-    parser.add_argument("--opponents", choices=("rule", "tactical", "mixed"), default="rule")
+    parser.add_argument("--opponents", choices=("rule", "tactical", "mixed", "league"), default="rule")
+    parser.add_argument("--league-checkpoints", type=Path, nargs="+", help="one to four frozen compatible general card-play snapshots")
     parser.add_argument("--episodes", type=int, default=1_000_000)
     parser.add_argument("--seed", type=int, default=150000)
     parser.add_argument("--contracts", type=parse_contracts, default=DEFAULT_CONTRACTS)

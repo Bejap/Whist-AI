@@ -94,13 +94,35 @@ both policies occupied the same evaluated seat on the same deals, while the
 other seats used the old rule policy. `runs/tactical_table_01` separately
 evaluates the model with tactical policies in the other three seats.
 
-The current user-launched run continues with its original rule opponents. For
-a separate subsequent experiment, `--curriculum general --opponents mixed`
+The preceding user-launched run used its original rule opponents. For
+a separate experiment, `--curriculum general --opponents mixed`
 trains against a deterministic mix of the old rule and tactical opponents.
 `--init-from` accepts a compatible general checkpoint as a weight-only warm
 start with a new optimizer, episode counter, metrics and experiment directory;
 this is not an exact resume. Compare candidate checkpoints on fixed deals with
 both rule and tactical tables, and do not select the newest automatically.
+
+## First snapshot league
+
+The bounded trainer supports `--opponents league` with one to four frozen
+compatible general card-play checkpoints. For each non-learning seat, a
+deterministic seeded choice selects the tactical baseline half the time and
+one of the frozen checkpoints otherwise. Frozen policies receive only their
+own normal observations, run in inference mode, and are not optimized. The
+checkpoint records the paths, episode counts and SHA-256 hashes of the league;
+resume rejects changed league files or configuration. This trains one learner
+against a fixed population. These initial members are snapshots of a previous
+run, not independently trained self-play agents. Future experiments can train
+separate learners with different seeds, freeze them, and compare them on fixed
+independent deals before including them in a new league.
+
+Before the first league run, six eligible starting policies were compared on
+two fixed 840-deal sets (seeds 1080000000 and 1090000000), with all other seats
+using the tactical policy. The migrated original policy had the highest mean
+training reward over the equally balanced 28 contract/role categories; its
+lead over the next policy was small and each category had only 60 cases. It is
+a provisional initialization, not a proven best or human-level model. Raw
+comparisons and `checkpoint_ranking.csv` are in `runs/stronger_selection_01`.
 
 ### Phase A1: numeric declarer foundation
 

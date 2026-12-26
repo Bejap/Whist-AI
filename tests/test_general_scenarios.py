@@ -111,6 +111,27 @@ class GeneralScenariosTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "configuration"):
                 train(arguments(Path(root) / "mismatch", curriculum="general", resume=final, opponents="mixed"))
 
+    @patch("training.train_declarer_cardplay.resource_status", return_value=(70, 40, 10, None))
+    def test_league_snapshots_stay_frozen_and_are_verified_on_resume(self, resource):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            opponents = [path / "one.pt", path / "two.pt"]
+            for opponent in opponents:
+                save_checkpoint(PolicyNetwork(), opponent, policy_role="general_card_play")
+            before = [opponent.read_bytes() for opponent in opponents]
+            initial = path / "run"
+            train(arguments(initial, curriculum="general", opponents="league", league_checkpoints=opponents,
+                            init_from=opponents[0], episodes=2))
+            final = next((initial / "checkpoints").glob("*final_*.pt"))
+            data = load_training_checkpoint(final)[1]
+            self.assertEqual(len(data["config"]["league"]), 2)
+            self.assertEqual(before, [opponent.read_bytes() for opponent in opponents])
+            changed = path / "changed.pt"
+            save_checkpoint(PolicyNetwork(), changed, policy_role="general_card_play")
+            with self.assertRaisesRegex(ValueError, "configuration"):
+                train(arguments(path / "resume", curriculum="general", opponents="league",
+                                league_checkpoints=[opponents[0], changed], resume=final, episodes=1))
+
     @patch("training.evaluate_general._gpu_status", return_value=(40, 10))
     @patch("training.evaluate_general.psutil.virtual_memory")
     def test_paired_evaluation_uses_same_scenarios_and_refuses_overwrite(self, memory, gpu):

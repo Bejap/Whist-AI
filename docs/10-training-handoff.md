@@ -84,6 +84,13 @@ and output paths fixed across checkpoint comparisons except for unique paths.
 The tactical policy has outperformed the original rule policy on the initial
 benchmarks, but it is not a human-level opponent by assumption.
 
+The league option `--opponents league --league-checkpoints PATH1 PATH2 PATH3`
+uses fixed general-model snapshots plus the tactical policy. Keep every league
+file unchanged; SHA-256 identities are stored and checked on resume. To resume,
+provide the same `--league-checkpoints`, curriculum, seed and optimizer settings
+with the new run's `--resume` checkpoint. A league run is one trainable learner
+against frozen opponents, not four independently trained simultaneous agents.
+
 First train declarer card play for 7, 8 and 9;
 the auction, trump and partner selection are fixed in that first stage. Later
 stages cover 10–13, all nolo contracts and Paskrig, partner and defender play,
