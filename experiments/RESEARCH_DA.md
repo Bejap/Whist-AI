@@ -2,9 +2,9 @@
 
 ## Status
 
-Dette er et isoleret forskningsforsøg. Det ændrer ikke den eksisterende
-træningsmetode og producerer ikke en ny trænet model. Godkendelse af nye
-metoder skal komme fra brugeren, før de indføres i den aktive træning.
+Dette er isolerede forskningsforsøg. Brugeren godkendte de tre metoder til
+implementering og afprøvning. De ændrer ikke den aktive træningsmetode og de
+resulterende eksperimentelle modeller må ikke betegnes som produktionsklare.
 
 ## Kilder og overførbarhed
 
@@ -49,7 +49,7 @@ værdirangeringen højere for 7–10, mens håndindekset var højere for de tre
 nolo-kontrakter. Begge målinger har statistisk usikkerhed; ét genbrugt testsæt
 er ikke tilstrækkeligt til at vælge metode.
 
-## Konkret forslag til godkendelse
+## Godkendt forsøgsretning
 
 1. Self-play: adskilte trænede ligamedlemmer med tilfældig udvælgelse af
    frosne snapshots og taktiske spillere, plus uafhængige faste evalueringer.
@@ -65,3 +65,36 @@ er ikke tilstrækkeligt til at vælge metode.
 For hvert forslag kræves et funktionelt forsøg, holdout-evaluering pr. kontrakt
 og rolle og kontrol for regelfejl og informationslæk. Kilderne alene og den
 foreløbige AUC-test dokumenterer ikke, at metoderne forbedrer spilleevnen.
+
+## Efter godkendelse: indledende A/B-forsøg
+
+**Liga:** Fra samme rules-v3 vægte trænedes to modeller i 280 episoder hver,
+samme scenarie-seed og ressourcebudget: blandede regel-/taktiske modspillere
+versus liga med frosne snapshots/taktisk spiller. På 840 parrede givninger
+(seed 1160000000, 30 pr. kontrakt/rolle) mod taktiske spillere var gennemsnitlig
+reward for startmodellen -4,594, blandet kontrol -4,527 og liga -4,614. Omtrentlige
+parrede 95%-intervaller for forskel fra start var [-0,030; 0,164] og [-0,103;
+0,063]. Der er ikke evidens for forbedring; 280 episoder, kun én kørsel pr.
+metode og 30 pr. gruppe er utilstrækkeligt. Dette er ikke fire selvstændigt
+trænede ligamodeller. Data: `runs/research_selfplay_eval_01/`.
+
+**Meldinger:** `rollout_opening_bid.py` vurderer lovlige åbningsmeldinger, inkl.
+pas, via 8 tilfældige komplette fordelinger, som kun betinges på åbnerens egen
+hånd. Den forudsætter, at samme spiller passer ved senere meldture, taktiske
+spillere styrer de øvrige pladser, og en frossen kortspilsmodel spiller kortene
+for åbneren. Dette er ikke en generel melder: efterfølgende meldebeslutninger,
+belieffer fra meldinger, andre kortspillere og faktisk pointafregning mangler.
+På 100 uafhængige åbningsgivninger (seed 1150000000) var gennemsnitlig terminal
+træningsreward 0,09 for regelmeldingen og 1,88 for rollout. De samme givninger
+blev anvendt, med omtrentligt parret 95%-interval [0,63; 2,95] for forskellen.
+Det er lovende i dette scenarie, ikke bevis for bred spilleforbedring.
+
+`train_opening_bid.py` trænede kun meldehovedet til at efterligne rollout på
+100 adskilte åbningsgivninger (seed 1140000000); kortspil og netværkets øvrige
+vægte var frosset. På testgivningerne ovenfor fik den lærte åbningsmelder 1,29
+i gennemsnitlig reward og valgte kun pas eller 7. Det er en meget lille
+prototype, ikke dokumentation for god dækning af alle meldinger. De 100 labels
+og 8 simuleringer pr. handling er utilstrækkelige til realistiske påstande.
+`runs/research_opening_bid_01/summary.csv`, `breakdown.csv` og `comparison.png`
+indeholder per-metode og per-melding/rolle-resultater. Små grupper er markeret.
+Målingerne er træningsreward, ikke officiel pointafregning.
