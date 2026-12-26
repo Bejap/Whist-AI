@@ -8,14 +8,19 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import torch
+import psutil
 
 from training.scenarios import declarer_team_tricks, make_scenario
 from whist_ai.model import LearnedPolicy, load_training_checkpoint
 from whist_ai.policies import RulePolicy
 from whist_ai.simulator import GameController
+from whist_ai.resources import _gpu_status
 
 
 def evaluate(episodes, seed, metrics_path, graph_path, checkpoint=None):
+    torch.set_num_threads(1)
+    if metrics_path.exists() or graph_path.exists():
+        raise FileExistsError("evaluation output already exists; choose new paths")
     learned = None
     if checkpoint:
         network, data = load_training_checkpoint(checkpoint, device="cpu")
@@ -26,10 +31,15 @@ def evaluate(episodes, seed, metrics_path, graph_path, checkpoint=None):
     labels = ["rule"] + (["model"] if learned else [])
     rows = []
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    with metrics_path.open("w", newline="", encoding="utf-8") as file:
+    with metrics_path.open("x", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=["policy", "seed", "contract", "declarer", "dealer", "trump", "partner_suit", "team_tricks", "training_reward", "success", "decisions"])
         writer.writeheader()
         for i in range(episodes):
+            if i % 16 == 0:
+                temperature, vram = _gpu_status()
+                ram = psutil.virtual_memory().percent
+                if ram >= 80 or temperature >= 80 or vram >= 90:
+                    raise RuntimeError(f"Evaluation stopped at scenario {i}: RAM={ram:.1f}%, GPU={temperature:.1f}C, VRAM={vram:.1f}%")
             for label in labels:
                 game, declarer = make_scenario(i, seed, (7, 8, 9))
                 policies = [RulePolicy(("conservative", "balanced", "aggressive")[seat % 3]) for seat in range(4)]
