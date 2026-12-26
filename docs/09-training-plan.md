@@ -29,6 +29,18 @@ used to claim performance under the corrected rule. The v4-to-v5 migration is
 an explicit transfer of weights across this rule change, with a new optimizer
 and no claim of equivalent behavior. Evaluate before deciding whether to train.
 
+Rules version 3 ends all failed nolo games after the failing trick, as explicitly
+confirmed by the user. Previous rules-v2 checkpoints cannot be resumed directly;
+`training.migrate_rules_v2` copies weights into a new rules-v3 initialization,
+resets optimizer and episode, and records the source fingerprint. Old v2 metrics
+are historical and cannot establish v3 results.
+
+The optional `--deal-sampling suitable` experimental curriculum favors hands
+that fit the fixed contract while keeping 20% unfiltered and all Paskrig deals
+unfiltered. Suitability is a heuristic, not a legality check, nor a calibrated
+estimate of bid probability. Evaluate it against a uniform-sampling control
+on the same held-out deals; fixed evaluation remains unfiltered.
+
 The bounded trainer also provides `--curriculum general` as an experimental
 mixed contract/role curriculum. Its separate paired evaluator is
 `training.evaluate_general`. This scaffolds all contracts and meaningful roles

@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
-from training.general_scenarios import SCENARIOS, make_general_scenario, scenario_outcome
+from training.general_scenarios import SCENARIOS, make_general_scenario, scenario_outcome, suitability
 from training.evaluate_general import evaluate
 from training.train_declarer_cardplay import train
 from tests.test_bounded_training import arguments
@@ -16,6 +16,35 @@ from whist_ai.simulator import GameController
 
 
 class GeneralScenariosTests(unittest.TestCase):
+    def test_suitability_sampling_is_deterministic_and_preserves_uniform_cases(self):
+        improved = 0
+        for index in range(140):
+            uniform = make_general_scenario(index, 10000000)
+            sampled = make_general_scenario(index, 10000000, "suitable")
+            again = make_general_scenario(index, 10000000, "suitable")
+            self.assertEqual((sampled[0].hands, sampled[1:]), (again[0].hands, again[1:]))
+            self.assertEqual((sampled[0].current_bid, sampled[2]), SCENARIOS[index % len(SCENARIOS)])
+            if index % 5 == 0 or sampled[0].current_bid == "paskrig":
+                self.assertEqual((sampled[0].hands, sampled[1:]), (uniform[0].hands, uniform[1:]))
+            elif sampled[2] == "declarer":
+                a = suitability(sampled[0].hands[sampled[0].declarer], sampled[0].current_bid)
+                b = suitability(uniform[0].hands[uniform[0].declarer], uniform[0].current_bid)
+                self.assertGreaterEqual(a, b)
+                improved += a > b
+        self.assertGreater(improved, 0)
+
+    def test_nolo_failure_ends_after_forbidden_trick(self):
+        for contract in ("sol", "ren sol", "bordlaegger"):
+            game = WhistGame(seed=22)
+            game.start_fixed_contract(contract, declarer=0)
+            allowed = 1 if contract == "sol" else 0
+            with patch.object(game, "_trick_winner", return_value=0):
+                for trick in range(allowed + 1):
+                    for _ in range(4):
+                        seat = game.current_player
+                        game.play_card(seat, game.legal_cards(seat)[0])
+                    self.assertEqual(game.phase, "complete" if trick == allowed else "play")
+            self.assertLess(sum(game.tricks_won), 13)
     def test_all_contracts_and_meaningful_roles_are_covered(self):
         self.assertEqual(len(SCENARIOS), 28)
         found = Counter()
@@ -32,7 +61,10 @@ class GeneralScenariosTests(unittest.TestCase):
                 self.assertNotIn(seat, {game.declarer, game.partner_player})
             controller = GameController(game, [RulePolicy()] * 4)
             controller.run()
-            self.assertEqual(sum(game.tricks_won), 13)
+            if game.current_bid in ("sol", "ren sol", "bordlaegger") and game._nolo_failed():
+                self.assertLessEqual(sum(game.tricks_won), 13)
+            else:
+                self.assertEqual(sum(game.tricks_won), 13)
             success, team = scenario_outcome(game, seat, role)
             self.assertIn(success, (0, 1))
             if game.current_bid == "paskrig":

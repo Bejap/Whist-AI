@@ -15,7 +15,7 @@ class TacticalPolicyTests(unittest.TestCase):
             game, _, _, _ = make_general_scenario(index, 2050000000)
             controller = GameController(game, [TacticalPolicy()] * 4)
             controller.run()
-            self.assertEqual(sum(game.tricks_won), 13)
+            self.assertTrue(sum(game.tricks_won) == 13 or game._nolo_failed())
 
     def test_solo_player_avoids_winning_if_possible(self):
         policy = TacticalPolicy()

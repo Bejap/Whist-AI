@@ -64,7 +64,7 @@ class EngineTests(unittest.TestCase):
                 off_suit = next(card for card in game.hands[next_player] if card[0] != lead[0])
                 game.play_card(next_player, off_suit)
 
-    def test_nolo_continues_after_forbidden_trick(self):
+    def test_nolo_ends_after_forbidden_trick(self):
         game = WhistGame(seed=5)
         bidder = game.current_player
         game.bid(bidder, "ren sol")
@@ -81,7 +81,7 @@ class EngineTests(unittest.TestCase):
         game.current_player = bidder
         card = game.legal_cards(bidder)[0]
         game.play_card(bidder, card)
-        self.assertEqual(game.phase, "play")
+        self.assertEqual(game.phase, "complete")
 
 
 if __name__ == "__main__":

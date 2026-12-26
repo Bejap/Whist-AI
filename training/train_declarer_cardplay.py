@@ -16,7 +16,7 @@ import psutil
 import torch
 
 from training.plot_metrics import plot_declarer_cardplay, plot_general_cardplay
-from training.general_scenarios import make_general_scenario, scenario_outcome
+from training.general_scenarios import make_general_scenario, scenario_outcome, suitability
 from training.scenarios import declarer_team_tricks, make_scenario
 from training.train import update_policy
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE,
@@ -80,6 +80,9 @@ def train(args):
               "update_epochs": args.update_epochs, "learning_rate": 0.0003,
               "device": args.device, "scenario_version": 1}
     general = getattr(args, "curriculum", "declarer") == "general"
+    sampling = getattr(args, "deal_sampling", "uniform")
+    if sampling != "uniform" and not general:
+        raise ValueError("suitable sampling is supported only in the general curriculum")
     opponent_style = getattr(args, "opponents", "rule")
     league_paths = [Path(path).resolve() for path in getattr(args, "league_checkpoints", None) or []]
     if opponent_style == "league" and not 1 <= len(league_paths) <= 4:
@@ -92,6 +95,8 @@ def train(args):
         raise ValueError("tactical opponents are supported only in the general curriculum")
     if general:
         config.update(curriculum="general", scenario_version=2, policy_role="general_card_play")
+        if sampling != "uniform":
+            config.update(deal_sampling=sampling, scenario_version=3)
     if opponent_style != "rule":
         config["opponents"] = opponent_style
     frozen_policies = []
@@ -132,6 +137,8 @@ def train(args):
         elif general and source_role == "general_card_play":
             config["initialization"] = {"path": str(initial_path), "source_episode": initial_data.get("episode"),
                                         "source_role": source_role, "optimizer": "reset"}
+            if "initialization" in initial_data:
+                config["initialization"]["provenance"] = initial_data["initialization"]
         else:
             raise ValueError("expected a compatible migrated declarer or general card-play checkpoint")
     else:
@@ -169,7 +176,7 @@ def train(args):
             config["initialization"] = data["config"]["initialization"]
     with metrics_path.open("x", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("episode", "seed", "contract", "declarer", "learner_role", "hand_strength", "reward", "declarer_tricks", "team_tricks", "success", "decisions", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds", "learner_seat", "scenario_index", "rules_version", "observation_version"))
+        writer.writerow(("episode", "seed", "contract", "declarer", "learner_role", "hand_strength", "reward", "declarer_tricks", "team_tricks", "success", "decisions", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds", "learner_seat", "scenario_index", "rules_version", "observation_version", "deal_sampling", "declarer_suitability"))
         stream.flush()
         try:
             for episode in range(last_episode + 1, last_episode + args.episodes + 1):
@@ -210,12 +217,13 @@ def train(args):
                         reason = "deadline"; break
                 safe_to_save = False
                 if general:
-                    game, learner, role, deal_seed = make_general_scenario(episode - 1, args.seed)
+                    game, learner, role, deal_seed = make_general_scenario(episode - 1, args.seed, sampling)
                     declarer = game.declarer
                 else:
                     game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
                     learner, role, deal_seed = declarer, "declarer", args.seed + episode - 1
                 hand = tuple(game.hands[learner])
+                scenario_score = suitability(game.hands[declarer], game.current_bid) if general and declarer is not None else ""
                 opponents = []
                 for seat in range(4):
                     if opponent_style == "league":
@@ -237,7 +245,7 @@ def train(args):
                 else:
                     tricks = declarer_team_tricks(game)
                     success = int(tricks >= game.current_bid)
-                writer.writerow((episode, deal_seed, game.current_bid, declarer, role, sum(max(0, r - 8) for _, r in hand), reward, game.tricks_won[declarer] if declarer is not None else "", tricks if tricks is not None else "", success, len(controller.decisions), loss, ram, temperature, vram, round(time.monotonic() - started, 3), learner, episode - 1, RULES_VERSION, OBSERVATION_VERSION))
+                writer.writerow((episode, deal_seed, game.current_bid, declarer, role, sum(max(0, r - 8) for _, r in hand), reward, game.tricks_won[declarer] if declarer is not None else "", tricks if tricks is not None else "", success, len(controller.decisions), loss, ram, temperature, vram, round(time.monotonic() - started, 3), learner, episode - 1, RULES_VERSION, OBSERVATION_VERSION, sampling, scenario_score))
                 stream.flush()
                 last_episode = episode
                 safe_to_save = True
@@ -266,6 +274,7 @@ def main():
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--init-from", type=Path, help="migrated v5 model; new optimizer and episode counter")
     parser.add_argument("--curriculum", choices=("declarer", "general"), default="declarer")
+    parser.add_argument("--deal-sampling", choices=("uniform", "suitable"), default="uniform")
     parser.add_argument("--opponents", choices=("rule", "tactical", "mixed", "league"), default="rule")
     parser.add_argument("--league-checkpoints", type=Path, nargs="+", help="one to four frozen compatible general card-play snapshots")
     parser.add_argument("--episodes", type=int, default=1_000_000)

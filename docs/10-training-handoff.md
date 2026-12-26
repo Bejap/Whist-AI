@@ -17,13 +17,32 @@ are exclusive but not atomic; after a crash, choose an earlier valid snapshot
 if the newest cannot be loaded. The reward functions in phase 2 are training
 objectives and do not establish actual game-point settlement.
 
-The user clarified that Bordlaegger's hand is visible and all contracts play
-until all cards are played. Version 5 includes the exposed hand, the announced
+The user clarified that Bordlaegger's hand is visible and that a failed Sol,
+Ren sol or Bordlaegger ends immediately after the failing trick. This is rules
+version 3; old rules-v2 checkpoints cannot be resumed without explicit weight
+migration and new evaluation. Version 5 includes the exposed hand, the announced
 called card's rank, and ordered bidding history. The user prioritizes a balanced risk-sensitive reward over
 exact game-point settlement; label current reward metrics accordingly.
 
-For a new rules-v2 experiment use `--init-from runs\migration_v5_rules2_01\candidate_187981.pt`
-and a new run directory. This is a warm start with a fresh optimizer and episode
+`--deal-sampling suitable` enables an experimental suitability-based sampler:
+one fifth of scenarios remain unfiltered, Paskrig is unfiltered, and the rest
+choose a plausible declarer hand from a small deterministic candidate set.
+Numeric contracts 7–8, 9–10 and 11–13 select from 4, 8 and 16 candidates;
+the three nolo contracts select from 8 using low-ace-aware heuristics. Scores are
+heuristics, not probabilities or legal restrictions. Only the scenario generator
+uses the score; policies receive ordinary legal observations. Fixed-deal
+evaluation remains uniform so this selection does not contaminate the benchmark.
+
+Use `python -m training.migrate_rules_v2 OLD.pt NEW.pt` to copy a trusted
+observation-v5/rules-v2 model into rules v3 as a weight-only warm start. This
+resets optimizer and episode, never overwrites the source, and records the
+source hash. League members also need explicit copies; an old run cannot be
+resumed as if its dynamics had not changed. Re-evaluate the migrated model and
+the new sampling on fresh held-out deals before a substantive new run.
+
+The previous rules-v2 experiment used `--init-from runs\migration_v5_rules2_01\candidate_187981.pt`;
+that checkpoint is not directly compatible with rules v3. A migrated v3 weight
+copy can be used in a new run directory. This is a warm start with a fresh optimizer and episode
 counter, not a resumption of the v4 run. Resume a v5 run with `--resume` and
 its own checkpoint. Do not mix v4 and v5 metrics. The candidate is selected
 from the tested checkpoints, not a claim that it is the best possible policy.
@@ -54,8 +73,8 @@ second unseen seed range and increase samples before selecting a best model.
 The rules-v2 general smoke test completed 28 episodes, one per contract/role.
 The earlier resource guard test stopped at episode 0 at 85.4% RAM; available
 memory can change, so the guard remains active. CUDA was unavailable in the
-installed PyTorch; use CPU unless that changes. The following is an experimental
-mixed-role run, not a claim that the full curriculum has passed its gates:
+installed PyTorch; use CPU unless that changes. The following historical
+rules-v2 command must not be used under rules v3:
 
 ```powershell
 py -3.12 -u -m training.train_declarer_cardplay --curriculum general --init-from runs\migration_v5_rules2_01\candidate_187981.pt --run-dir runs\general_01 --seed 3000000 --episodes 1000000 --device cpu --memory-limit 80 --gpu-temperature-limit 80 --gpu-memory-limit 90 --max-seconds 18900

@@ -176,7 +176,7 @@ class WhistGame:
         self.tricks_won[winner] += 1
         self.trick_history.append(tuple(self.trick_cards))
         self.trick_cards.clear()
-        if sum(self.tricks_won) == 13:
+        if self._nolo_failed() or sum(self.tricks_won) == 13:
             self.phase = "complete"
             self.winner = winner
             return

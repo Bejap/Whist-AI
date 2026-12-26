@@ -13,7 +13,7 @@ class SimulatorTests(unittest.TestCase):
         for seat in range(4):
             self.assertEqual(controller.observation(seat)["bordlaegger_hand"], tuple(game.hands[0]))
         controller.run()
-        self.assertEqual(sum(game.tricks_won), 13)
+        self.assertTrue(sum(game.tricks_won) == 13 or game._nolo_failed())
 
     def test_rule_policy_can_raise_and_styles_are_validated(self):
         observation = {

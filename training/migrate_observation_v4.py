@@ -31,7 +31,7 @@ def migrate(source: Path, destination: Path):
               "episode": 0, "initialization": {"source": str(source), "source_episode": data.get("episode"),
                                                 "source_observation_version": 4,
                                                 "source_rules_version": 1,
-                                                "rules_change": "first leader is dealer plus one",
+                                                "rules_change": "first leader after dealer; failed nolo ends after the trick",
                                                 "optimizer": "reset"}}
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("xb") as stream:

@@ -14,17 +14,43 @@ SCENARIOS = tuple((c, r) for c in NUMERIC for r in ("declarer", "partner", "defe
 ) + (("paskrig", "individual"),)
 
 
-def make_general_scenario(index, seed):
+def suitability(hand, contract):
+    """Heuristic scenario sampling score, not a legality rule or win probability."""
+    if contract in NOLO:
+        value = sum(4 if rank == 12 else max(0, 3 - rank) - max(0, rank - 8)
+                    for _, rank in hand)
+        for suit in range(4):
+            ranks = [rank for s, rank in hand if s == suit and rank != 12]
+            if ranks and min(ranks) >= 8:
+                value -= 3
+        return value
+    if isinstance(contract, int):
+        points = sum({12: 4, 11: 3, 10: 2, 9: 1}.get(rank, 0) for _, rank in hand)
+        lengths = [sum(s == suit for s, _ in hand) for suit in range(4)]
+        return points + 2 * max(lengths) + sum(max(0, 2 - length) for length in lengths)
+    return 0
+
+
+def make_general_scenario(index, seed, sampling="uniform"):
     if index < 0:
         raise ValueError("scenario index must be non-negative")
+    if sampling not in ("uniform", "suitable"):
+        raise ValueError("unknown deal sampling")
     contract, role = SCENARIOS[index % len(SCENARIOS)]
+    # One fifth stays unfiltered; Paskrig is not conditioned on one hand.
+    select = sampling == "suitable" and index % 5 != 0 and contract != "paskrig"
+    candidate_count = (4 if contract <= 8 else 8 if contract <= 10 else 16) if isinstance(contract, int) else 8
+    candidates = []
     # A non-overlapping 64-seed block per scenario makes retries reproducible.
     for attempt in range(64):
         deal_seed = seed + index * 64 + attempt
         rng = random.Random(deal_seed ^ 0x57484953)
         dealer, declarer, trump = (rng.randrange(4) for _ in range(3))
-        partner_suit = (trump + rng.randrange(1, 4)) % 4
         game = WhistGame(seed=deal_seed, dealer=dealer)
+        if select and isinstance(contract, int):
+            trump = max(range(4), key=lambda s: (sum(1 for suit, _ in game.hands[declarer] if suit == s),
+                                                  sum(rank for suit, rank in game.hands[declarer] if suit == s), -s))
+        partner_suit = (trump + rng.randrange(1, 4)) % 4
         game.start_fixed_contract(contract, declarer=declarer, trump_suit=trump, partner_suit=partner_suit)
         if role == "partner" and game.partner_player == declarer:
             continue
@@ -36,7 +62,12 @@ def make_general_scenario(index, seed):
             learner = rng.choice([seat for seat in range(4) if seat not in {game.declarer, game.partner_player}])
         else:
             learner = rng.randrange(4)
-        return game, learner, role, deal_seed
+        result = (game, learner, role, deal_seed)
+        if not select:
+            return result
+        candidates.append((suitability(game.hands[declarer], contract), result))
+        if len(candidates) == candidate_count:
+            return max(candidates, key=lambda item: item[0])[1]
     raise RuntimeError("could not generate a partner scenario in 64 deterministic attempts")
 
 

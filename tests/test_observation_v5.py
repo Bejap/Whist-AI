@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from training.migrate_observation_v4 import migrate
+from training.migrate_rules_v2 import migrate as migrate_rules
 from whist_ai.engine import BID_ORDER, GameStateError, WhistGame
 from whist_ai.model import (ACTION_SPACE_VERSION, LEGACY_OBSERVATION_SIZE,
                             OBSERVATION_SIZE, OBSERVATION_VERSION, RULES_VERSION,
@@ -137,3 +138,22 @@ class ObservationV5Tests(unittest.TestCase):
             torch.save(source, old)
             with self.assertRaisesRegex(ValueError, "observation_version"):
                 migrate(old, Path(root) / "rejected.pt")
+
+    def test_rules_v2_cannot_resume_but_can_be_explicitly_warm_started(self):
+        state = PolicyNetwork().state_dict()
+        with tempfile.TemporaryDirectory() as root:
+            old, new = Path(root) / "old.pt", Path(root) / "new.pt"
+            torch.save(dict(model=state, observation_size=OBSERVATION_SIZE,
+                            observation_version=OBSERVATION_VERSION, action_space_version=ACTION_SPACE_VERSION,
+                            rules_version=2, policy_role="general_card_play", episode=123), old)
+            original = old.read_bytes()
+            with self.assertRaisesRegex(ValueError, "rules_version"):
+                load_training_checkpoint(old)
+            migrate_rules(old, new)
+            _, copied = load_training_checkpoint(new)
+            self.assertEqual(copied["rules_version"], RULES_VERSION)
+            self.assertEqual(copied["initialization"]["source_episode"], 123)
+            self.assertNotIn("optimizer", copied)
+            self.assertEqual(old.read_bytes(), original)
+            with self.assertRaises(FileExistsError):
+                migrate_rules(old, new)

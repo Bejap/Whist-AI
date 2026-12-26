@@ -28,6 +28,8 @@ is rules version 2. Models and evaluations from rules version 1 used the wrong
 opening leader and must not be compared as if trained under version 2.
 The user confirmed that Sol permits at most one trick, Ren sol and Bordlaegger
 require zero tricks, and aces rank low in these three contracts and Paskrig.
+Rules version 3 ends Sol, Ren sol and Bordlaegger as soon as the trick that
+causes failure is completed; the user explicitly confirmed this for all three.
 
 For numeric contracts the called partner card identifies the partner when it
 is played; before then its holder can infer their own role from their hand,
@@ -92,9 +94,9 @@ failure_reward_for_13 = -6 - 6 - 2 * (13 - tricks_won)
 
 ### Nolo contracts
 
-A nolo game continues until all cards are played, including after the contract
-has failed. The existing training reward has no per-trick failure accumulation.
-Failure is deliberately 1.5 times the success value:
+A failed nolo game ends after the trick that causes failure. A successful game
+continues until all cards are played. The training reward has no per-trick
+failure accumulation. Failure is deliberately 1.5 times the success value:
 
 | Contract | Success condition | Success reward | Failure condition | Failure reward |
 |---|---|---:|---|---:|
@@ -128,7 +130,7 @@ discover what the reward should mean.
 
 Use deterministic unit tests for every settlement branch and edge case. Add property tests for:
 
-- Every completed game has 13 tricks.
+- Every completed game has 13 tricks unless a nolo game ends on failure.
 - Every played card is unique.
 - Every action accepted by the environment is legal.
 - Payments sum to zero.
