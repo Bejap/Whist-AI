@@ -80,6 +80,13 @@ class GeneralScenariosTests(unittest.TestCase):
                 game.choose_partner_suit(declarer, 1)
             self.assertEqual(game.current_player, 1)
 
+    def test_aces_are_low_in_nolo_and_paskrig_and_high_in_numeric(self):
+        for contract in ("sol", "ren sol", "bordlaegger", "paskrig", 7):
+            game = WhistGame(seed=19, dealer=0)
+            game.start_fixed_contract(contract, declarer=0, trump_suit=1, partner_suit=2)
+            game.trick_cards = [(0, (0, 12)), (1, (0, 0)), (2, (2, 5)), (3, (3, 5))]
+            self.assertEqual(game._trick_winner(), 0 if contract == 7 else 1, contract)
+
     @patch("training.train_declarer_cardplay.resource_status", return_value=(70, 40, 10, None))
     def test_general_training_saves_and_resumes_with_separate_role(self, resource):
         with tempfile.TemporaryDirectory() as root:

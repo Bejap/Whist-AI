@@ -32,8 +32,9 @@ The default curriculum still trains only numeric declarer card play. The new
 partner and defender roles, all three nolo contracts in declarer and defender
 roles, and Paskrig as an individual. It does not train bidding or declarations.
 It uses deterministic fixed-contract scenarios, frozen rule opponents, and
-the existing terminal training reward; neither official settlement nor all
-special-contract rules are established by this scaffold.
+the existing terminal training reward. The user confirmed the nolo trick limits
+and low aces in nolo and Paskrig. The training reward is not verified official
+settlement.
 
 Initial rules-v2 checks compared the migrated candidate against the rule
 baseline on 576 fixed deals at each of seeds 900000000 and 901000000 for
