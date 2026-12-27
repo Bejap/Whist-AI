@@ -1,5 +1,9 @@
 # Whist AI redesign
 
+**Ny beslutning:** Brugerens plan for tre modeller og de nye mål er beskrevet i
+[11-three-model-plan-da.md](11-three-model-plan-da.md). Den erstatter de ældre
+afsnit nedenfor, hvor de foreslår én fælles kortspiller.
+
 This directory defines the new build in phases. The old training branch remains available as a historical baseline; this branch starts with design and verification before expensive training.
 
 ## Phase order

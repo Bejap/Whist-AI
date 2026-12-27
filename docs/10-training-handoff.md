@@ -120,3 +120,116 @@ the auction, trump and partner selection are fixed in that first stage. Later
 stages cover 10–13, all nolo contracts and Paskrig, partner and defender play,
 and finally bidding, passing, trump and partner selection, with separate
 held-out metrics and gates as described in the training plan.
+
+
+Experimental imitation and nolo-declarer routing are documented in
+`experiments/AB_RESULTS_DA.md`. `--objective imitation` uses the tactical
+teacher's legal actions and ordinary player observations; its training metrics
+describe teacher trajectories, not the learned policy. Resume an imitation
+run only with the same objective and configuration. Evaluate a separate
+specialist with `training.evaluate_general --nolo-specialist SPECIALIST.pt`
+alongside the general `--checkpoint`; the router only selects it for a public
+nolo declarer. It is not automatically used by production play. The 3,000- and
+10,000-episode snapshots are retained separately; neither has been established
+as best, and both remain weaker than the tactical baseline in the test.
+
+
+Contract-family research prototype: `--scenario-group numeric` covers 7–13
+in declarer, partner and defender roles; `--scenario-group nolo` covers Sol,
+Ren sol and Bordlaegger in declarer and defender roles, plus Paskrig individual.
+`training.evaluate_general --nolo-family-specialist` routes the public contract
+to a nolo-family specialist and other contracts to the general/numeric model.
+Both checkpoints must have compatible rules and observation versions; the
+nolo checkpoint must record scenario_group=nolo. This is evaluation routing,
+not automatic integration into a player. Full-strength training is unproven.
+
+`--objective vectorized` batches card decisions within one episode while
+retaining the existing clipped policy/value objective. This is not DouZero,
+not batched multi-episode PPO and not a guarantee of better learning. Training
+settings are checkpointed and must match exactly on resume. Measured on 210
+numeric episodes: 14.1s reward versus 12.9s vectorized, including final graph;
+timing is approximate and machine-dependent.
+
+On unexpected exceptions at a safe boundary, the snapshot reason is now
+`final_error`, and the exception propagates. A crash during an episode may not
+produce a final snapshot; use the last valid periodic snapshot. Historical
+`final_complete` files can have been written on an exception; the old run did
+not record enough diagnostic data to determine its actual stop reason.
+
+Research reference: Zha et al., DouZero (2021),
+https://proceedings.mlr.press/v139/zha21a.html uses action-value networks,
+Monte Carlo returns and parallel self-play actors; those components are not
+implemented by this prototype. Schulman et al., PPO (2017),
+https://arxiv.org/abs/1707.06347 uses minibatches and multiple epochs of
+sampled interaction; the current update batches one episode only. To establish
+a stronger learning method, implement and validate a resumable multi-episode
+rollout/value-learning algorithm, benchmark it against the existing checkpoints
+and tactical opponents, and only then recommend a substantive long run.
+
+
+## Multi-episode PPO prototype
+
+`--objective ppo-batch` collects complete episodes from the current policy
+without updating it, then optimizes a clipped policy objective over shuffled
+minibatches with fixed normalized Monte Carlo advantages, a value loss and an
+entropy term. The implementation is inspired by PPO; it is not DouZero and
+does not include its action-value architecture or parallel actors. Defaults
+are 32 episodes per rollout batch and minibatches of 256 decisions. The batch
+sizes are stored in the checkpoint configuration and bounded by the trainer.
+
+Checkpoint snapshots store completed episodes waiting for the next update,
+including the player's encoded observations, legal action sets, selected card,
+old action log probabilities, value predictions and episode reward. They also
+store model, optimizer and PyTorch RNG as before. A resume with the same
+configuration restores pending data; an automated interrupted-versus-continuous
+test checks identical weights and random state. Episode counts include pending
+episodes: a checkpoint taken mid-batch has not yet used those games to update
+the weights. STOP and deadlines save them rather than force an early update.
+Snapshots remain non-atomic and deadlines are checked at episode boundaries.
+`--episodes` on resume is an additional count, and a fresh run directory is
+required. Metrics loss is blank for episodes that do not trigger an update.
+
+The 3,000-episode trials `runs/ppo_batch_trial_numeric_01` and
+`runs/ppo_batch_trial_nolo_01` warm-start from the same existing general
+checkpoint with a reset optimizer, seed 1700000000, two epochs and mixed
+opponents. Each checkpoint has 24 pending games; weights reflect 2,976 games.
+The paired test `runs/ppo_batch_trial_eval_01/paired_summary.csv` uses 2,800
+fixed uniform scenarios at seed 1180000000 against tactical opponents. On
+all roles the old model had reward -4.690, split model -4.675, tactical -2.497;
+success was 32.7%, 32.7% and 42.0%. The approximate paired 95% interval for
+the split-minus-start reward is [-0.065, 0.095]. The scenarios were used in
+previous comparisons, and only one training seed was tried. This does not
+establish improved strength or justify calling either new model best.
+
+For a real continuation, preserve `--curriculum general --objective ppo-batch`,
+`--scenario-group`, `--batch-episodes`, `--minibatch-size`, seed, sampling,
+opponents, epochs and device from the run manifest, replace `--init-from` by
+`--resume CHECKPOINT`, and specify a new `--run-dir`. Check that the selected
+checkpoint loads correctly. An interrupted update may leave no new checkpoint;
+resume from the latest intact snapshot. The resource thresholds and elapsed
+wall-clock limit apply on resume as a fresh time budget.
+
+
+## GPU throughput investigation
+
+For `ppo-batch` CUDA runs, `--rollout-device cpu` keeps a separate CPU copy of
+the policy for individual card decisions and copies updated weights from the
+CUDA training network after each rollout batch. The CPU policy is built by
+copying the loaded network without consuming RNG. The option is recorded in
+checkpoint configuration. Continue with the same device and rollout option;
+CPU checkpoints cannot be resumed as CUDA by changing the device flag.
+CUDA RNG states are restored from CPU byte tensors, and pending PPO data is
+returned to CPU on load. A CUDA interruption/resume test covers these paths.
+Existing checkpoints and CPU default behavior are preserved.
+
+The measured profile in `runs/gpu_profile_01/cuda.prof` showed that individual
+card decisions dominated the GPU update. Repeated numeric experiments in
+`runs/gpu_repeat_*` compared 1,024 games per run from the same warm start:
+for seeds 1770000000 and 1780000000, CPU episode times were 58.77 and 58.02
+seconds; CPU rollout plus CUDA update took 59.84 and 59.55 seconds. Runs were
+sequential while another training job was active, so timings are indicative,
+not a controlled standalone benchmark. This does not demonstrate a GPU speed
+advantage; CPU remains recommended. Different numerical operations and RNG
+streams can yield different trajectories; throughput does not establish
+learning equivalence. CUDA checkpoint resume with a pending batch was verified
+on this machine. GPU temperature and memory limits remain active.

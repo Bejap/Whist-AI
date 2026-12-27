@@ -1,11 +1,12 @@
 import csv
 import tempfile
 import unittest
+from types import SimpleNamespace
 from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
-from training.general_scenarios import SCENARIOS, make_general_scenario, scenario_outcome, suitability
+from training.general_scenarios import SCENARIOS, make_general_scenario, numeric_team_objective, scenario_outcome, suitability
 from training.evaluate_general import evaluate
 from training.train_declarer_cardplay import train
 from tests.test_bounded_training import arguments
@@ -16,6 +17,49 @@ from whist_ai.simulator import GameController
 
 
 class GeneralScenariosTests(unittest.TestCase):
+    def test_numeric_team_tricks_reward_tracks_own_side_not_contract(self):
+        game = SimpleNamespace(phase="complete", current_bid=7, declarer=0, partner_player=1,
+                               tricks_won=[0, 0, 13, 0])
+        for count in range(14):
+            game.tricks_won = [count, 0, 13 - count, 0]
+            for bid in range(7, 14):
+                game.current_bid = bid
+                for seat, role in ((0, "declarer"), (1, "partner")):
+                    reward, success, own = numeric_team_objective(game, seat, role)
+                    self.assertEqual((reward, success, own), (count - 6.5, int(count >= 7), count))
+                for seat in (2, 3):
+                    reward, success, own = numeric_team_objective(game, seat, "defender")
+                    self.assertEqual((reward, success, own), (6.5 - count, int(13 - count >= 7), 13 - count))
+        with self.assertRaises(ValueError):
+            numeric_team_objective(game, 2, "partner")
+        game.current_bid = "sol"
+        with self.assertRaises(ValueError):
+            numeric_team_objective(game, 0, "declarer")
+
+    @patch("training.train_declarer_cardplay.resource_status", return_value=(70, 40, 10, None))
+    def test_team_tricks_training_starts_fresh_and_resume_checks_objective(self, resource):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            common = dict(curriculum="general", scenario_group="numeric", objective="ppo-batch",
+                          reward_target="team-tricks", batch_episodes=2, minibatch_size=16)
+            train(arguments(root / "first", episodes=3, **common))
+            checkpoint = next((root / "first" / "checkpoints").glob("*final_*.pt"))
+            _, data = load_training_checkpoint(checkpoint)
+            self.assertEqual(data["config"]["reward_target"], "team-tricks-v1")
+            self.assertEqual(len(data["pending_episodes"]), 1)
+            with (root / "first" / "metrics.csv").open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            for row in rows:
+                self.assertEqual(float(row["reward"]), int(row["own_team_tricks"]) - 6.5)
+                self.assertEqual(int(row["seven_trick_success"]), int(int(row["own_team_tricks"]) >= 7))
+            train(arguments(root / "resumed", resume=checkpoint, episodes=1, **common))
+            with self.assertRaisesRegex(ValueError, "configuration"):
+                train(arguments(root / "wrong", resume=checkpoint, episodes=1,
+                                curriculum="general", scenario_group="numeric", objective="ppo-batch",
+                                batch_episodes=2, minibatch_size=16))
+            with self.assertRaisesRegex(ValueError, "start from scratch"):
+                train(arguments(root / "warm", init_from=checkpoint, episodes=1, **common))
+
     def test_nolo_specialist_scenarios_cover_three_declarer_contracts(self):
         pool = tuple(item for item in SCENARIOS if item[0] in ("sol", "ren sol", "bordlaegger") and item[1] == "declarer")
         cases = [make_general_scenario(i, 10000000, "suitable", pool) for i in range(15)]
@@ -190,6 +234,15 @@ class GeneralScenariosTests(unittest.TestCase):
                 self.assertEqual(model["policy"], "model")
                 for key in ("scenario_index", "deal_seed", "contract", "role", "learner_seat", "declarer"):
                     self.assertEqual(rule[key], model[key])
+                for row in (rule, model):
+                    if row["contract"].isdigit():
+                        declarer_tricks = int(row["team_tricks"])
+                        expected = 13 - declarer_tricks if row["role"] == "defender" else declarer_tricks
+                        self.assertEqual(int(row["own_team_tricks"]), expected)
+                        self.assertEqual(int(row["seven_trick_success"]), int(expected >= 7))
+                        self.assertEqual(float(row["team_tricks_reward"]), expected - 6.5)
+                    else:
+                        self.assertEqual(row["own_team_tricks"], "")
             self.assertTrue(graph.exists())
             self.assertTrue((path / "eval_summary.csv").exists())
             with self.assertRaises(FileExistsError):

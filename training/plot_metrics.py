@@ -232,15 +232,30 @@ def plot_general_cardplay(metrics_path: Path, output_path: Path) -> None:
               for (contract, role), items in groups.items()]
     rewards = [sum(float(row["reward"]) for row in items) / len(items) for items in groups.values()]
     success = [sum(float(row["success"]) for row in items) / len(items) for items in groups.values()]
-    figure, axes = plt.subplots(2, 1, figsize=(max(12, len(groups) * .55), 8), sharex=True)
+    has_team_tricks = any(row.get("own_team_tricks", "") != "" for row in rows)
+    figure, axes = plt.subplots(4 if has_team_tricks else 2, 1,
+                                figsize=(max(12, len(groups) * .55), 12 if has_team_tricks else 8), sharex=True)
     axes[0].bar(range(len(groups)), rewards)
     axes[0].axhline(0, color="black", linewidth=.8)
     axes[0].set_ylabel("Mean training reward")
     axes[1].bar(range(len(groups)), success)
-    axes[1].set_ylabel("Learner success rate")
+    axes[1].set_ylabel("Success rate")
     axes[1].set_ylim(0, 1)
-    axes[1].set_xticks(range(len(groups)), labels, rotation=75, ha="right", fontsize=7)
-    figure.suptitle("Card play by contract and role (* fewer than 100 examples)")
+    if has_team_tricks:
+        own_tricks = [(sum(float(row["own_team_tricks"]) for row in items) / len(items)
+                       if items[0].get("own_team_tricks", "") != "" else float("nan")) for items in groups.values()]
+        seven = [(sum(float(row["seven_trick_success"]) for row in items) / len(items)
+                  if items[0].get("seven_trick_success", "") != "" else float("nan")) for items in groups.values()]
+        axes[2].bar(range(len(groups)), own_tricks)
+        axes[2].set_ylabel("Mean own team tricks")
+        axes[2].set_ylim(0, 13)
+        axes[3].bar(range(len(groups)), seven)
+        axes[3].set_ylabel("Own team ≥7 tricks")
+        axes[3].set_ylim(0, 1)
+    axes[-1].set_xticks(range(len(groups)), labels, rotation=75, ha="right", fontsize=7)
+    behavior = {"teacher": "teacher trajectories", "mixed": "mixed teacher/learner trajectories"}.get(
+        rows[0].get("behavior_policy"), "learner trajectories")
+    figure.suptitle(f"Card play by contract and role: {behavior} (* fewer than 100 examples)")
     figure.tight_layout()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(output_path, dpi=120)

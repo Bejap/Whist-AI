@@ -86,3 +86,19 @@ def scenario_outcome(game, learner, role):
     else:
         contract_success = game.tricks_won[game.declarer] <= (1 if game.current_bid == "sol" else 0)
     return int(contract_success if role in ("declarer", "partner") else not contract_success), team_tricks
+
+
+def numeric_team_objective(game, learner, role):
+    """Return centered own-side tricks and success at seven; valid after numeric play."""
+    if game.phase != "complete" or not isinstance(game.current_bid, int):
+        raise ValueError("team-tricks objective requires a completed numeric contract")
+    team = {game.declarer, game.partner_player} - {None}
+    if role not in ("declarer", "partner", "defender") or (learner in team) != (role in ("declarer", "partner")):
+        raise ValueError("learner role is inconsistent with completed teams")
+    if role == "declarer" and learner != game.declarer:
+        raise ValueError("declarer role has the wrong player")
+    if role == "partner" and (learner == game.declarer or learner != game.partner_player):
+        raise ValueError("partner role has the wrong player")
+    declarer_tricks = sum(game.tricks_won[seat] for seat in team)
+    own_tricks = declarer_tricks if learner in team else 13 - declarer_tricks
+    return own_tricks - 6.5, int(own_tricks >= 7), own_tricks

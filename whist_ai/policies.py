@@ -147,3 +147,37 @@ class TacticalPolicy(RulePolicy):
         if known_team_winning:
             return min(legal_cards, key=cost)
         return min(winners, key=cost) if winners else min(legal_cards, key=cost)
+
+
+class NoloDeclarerRouter(Policy):
+    """Use a separate model only when the acting player is the public nolo declarer."""
+    def __init__(self, general, specialist):
+        self.general = general
+        self.specialist = specialist
+
+    def choose_bid(self, observation, legal_bids):
+        return self.general.choose_bid(observation, legal_bids)
+
+    def choose_trump(self, observation, legal_suits):
+        return self.general.choose_trump(observation, legal_suits)
+
+    def choose_partner(self, observation, legal_suits):
+        return self.general.choose_partner(observation, legal_suits)
+
+    def choose_card(self, observation, legal_cards):
+        use_specialist = (observation["current_bid"] in {"sol", "ren sol", "bordlaegger"}
+                          and observation["player"] == observation["declarer"])
+        policy = self.specialist if use_specialist else self.general
+        return policy.choose_card(observation, legal_cards)
+
+    def clear_transitions(self):
+        self.general.clear_transitions()
+        self.specialist.clear_transitions()
+
+
+class ContractFamilyRouter(NoloDeclarerRouter):
+    """Route using the public contract, never a private hand or partner identity."""
+    def choose_card(self, observation, legal_cards):
+        policy = (self.specialist if observation["current_bid"] in
+                  {"sol", "ren sol", "bordlaegger", "paskrig"} else self.general)
+        return policy.choose_card(observation, legal_cards)

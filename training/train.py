@@ -46,6 +46,37 @@ def update_policy(policy: LearnedPolicy, optimizer: torch.optim.Optimizer, rewar
     return sum(losses) / len(losses)
 
 
+def update_cardplay_vectorized(policy: LearnedPolicy, optimizer: torch.optim.Optimizer, reward: float, epochs: int) -> float:
+    """Equivalent per-episode clipped update, evaluating the card decisions as a batch."""
+    transitions = policy.transitions
+    if not transitions:
+        return 0.0
+    if any(t[1] != "play" for t in transitions):
+        raise ValueError("vectorized card-play update only supports card decisions")
+    states = torch.stack([t[0] for t in transitions])
+    actions = torch.stack([t[3] for t in transitions])
+    old_log = torch.stack([t[4] for t in transitions]).detach()
+    mask = torch.full((len(transitions), 52), float("-inf"), device=policy.device)
+    for i, t in enumerate(transitions):
+        mask[i, list(t[2])] = 0.0
+    target = torch.tensor(reward, dtype=torch.float32, device=policy.device)
+    losses = []
+    for _ in range(epochs):
+        logits, values = policy.network(states, "play")
+        distribution = Categorical(logits=logits + mask)
+        ratios = torch.exp(distribution.log_prob(actions) - old_log)
+        advantage = target - values.detach()
+        objective = torch.minimum(ratios * advantage, torch.clamp(ratios, 0.8, 1.2) * advantage)
+        loss = (-objective + 0.5 * (values - target).square()).mean()
+        optimizer.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(policy.network.parameters(), 1.0)
+        optimizer.step()
+        losses.append(float(loss.detach().cpu()))
+    policy.clear_transitions()
+    return sum(losses) / len(losses)
+
+
 def train(
     episodes: int,
     seed: int,
