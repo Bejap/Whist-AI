@@ -103,6 +103,11 @@ and output paths fixed across checkpoint comparisons except for unique paths.
 The tactical policy has outperformed the original rule policy on the initial
 benchmarks, but it is not a human-level opponent by assumption.
 
+`--scenario-group nolo-declarer` is an isolated specialist experiment for
+Sol, Ren sol and Bordlaegger as declarer. It changes scenario configuration;
+resume must use the same group, seed, sampling and opponent configuration.
+Initial tests and limitations are documented in `experiments/AB_RESULTS_DA.md`.
+
 The league option `--opponents league --league-checkpoints PATH1 PATH2 PATH3`
 uses fixed general-model snapshots plus the tactical policy. Keep every league
 file unchanged; SHA-256 identities are stored and checked on resume. To resume,

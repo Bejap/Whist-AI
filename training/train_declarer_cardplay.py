@@ -16,7 +16,7 @@ import psutil
 import torch
 
 from training.plot_metrics import plot_declarer_cardplay, plot_general_cardplay
-from training.general_scenarios import make_general_scenario, scenario_outcome, suitability
+from training.general_scenarios import SCENARIOS, make_general_scenario, scenario_outcome, suitability
 from training.scenarios import declarer_team_tricks, make_scenario
 from training.train import update_policy
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE,
@@ -80,6 +80,13 @@ def train(args):
               "update_epochs": args.update_epochs, "learning_rate": 0.0003,
               "device": args.device, "scenario_version": 1}
     general = getattr(args, "curriculum", "declarer") == "general"
+    scenario_group = getattr(args, "scenario_group", "all")
+    if scenario_group != "all" and not general:
+        raise ValueError("scenario groups require the general curriculum")
+    scenarios = tuple(item for item in SCENARIOS if scenario_group == "all" or
+                      (scenario_group == "nolo-declarer" and item[0] in ("sol", "ren sol", "bordlaegger") and item[1] == "declarer"))
+    if not scenarios:
+        raise ValueError("unknown scenario group")
     sampling = getattr(args, "deal_sampling", "uniform")
     if sampling != "uniform" and not general:
         raise ValueError("suitable sampling is supported only in the general curriculum")
@@ -97,6 +104,8 @@ def train(args):
         config.update(curriculum="general", scenario_version=2, policy_role="general_card_play")
         if sampling != "uniform":
             config.update(deal_sampling=sampling, scenario_version=3)
+        if scenario_group != "all":
+            config.update(scenario_group=scenario_group, scenario_version=4)
     if opponent_style != "rule":
         config["opponents"] = opponent_style
     frozen_policies = []
@@ -217,7 +226,7 @@ def train(args):
                         reason = "deadline"; break
                 safe_to_save = False
                 if general:
-                    game, learner, role, deal_seed = make_general_scenario(episode - 1, args.seed, sampling)
+                    game, learner, role, deal_seed = make_general_scenario(episode - 1, args.seed, sampling, scenarios)
                     declarer = game.declarer
                 else:
                     game, declarer = make_scenario(episode - 1, args.seed, args.contracts)
@@ -274,6 +283,7 @@ def main():
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--init-from", type=Path, help="migrated v5 model; new optimizer and episode counter")
     parser.add_argument("--curriculum", choices=("declarer", "general"), default="declarer")
+    parser.add_argument("--scenario-group", choices=("all", "nolo-declarer"), default="all")
     parser.add_argument("--deal-sampling", choices=("uniform", "suitable"), default="uniform")
     parser.add_argument("--opponents", choices=("rule", "tactical", "mixed", "league"), default="rule")
     parser.add_argument("--league-checkpoints", type=Path, nargs="+", help="one to four frozen compatible general card-play snapshots")

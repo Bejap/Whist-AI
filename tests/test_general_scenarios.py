@@ -16,6 +16,14 @@ from whist_ai.simulator import GameController
 
 
 class GeneralScenariosTests(unittest.TestCase):
+    def test_nolo_specialist_scenarios_cover_three_declarer_contracts(self):
+        pool = tuple(item for item in SCENARIOS if item[0] in ("sol", "ren sol", "bordlaegger") and item[1] == "declarer")
+        cases = [make_general_scenario(i, 10000000, "suitable", pool) for i in range(15)]
+        self.assertEqual({game.current_bid for game, _, _, _ in cases}, {"sol", "ren sol", "bordlaegger"})
+        self.assertTrue(all(role == "declarer" and seat == game.declarer for game, seat, role, _ in cases))
+        with self.assertRaises(ValueError):
+            make_general_scenario(0, 100, "uniform", ((7, "individual"),))
+
     def test_suitability_sampling_is_deterministic_and_preserves_uniform_cases(self):
         improved = 0
         for index in range(140):

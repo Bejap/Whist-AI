@@ -31,12 +31,14 @@ def suitability(hand, contract):
     return 0
 
 
-def make_general_scenario(index, seed, sampling="uniform"):
+def make_general_scenario(index, seed, sampling="uniform", scenarios=SCENARIOS):
     if index < 0:
         raise ValueError("scenario index must be non-negative")
     if sampling not in ("uniform", "suitable"):
         raise ValueError("unknown deal sampling")
-    contract, role = SCENARIOS[index % len(SCENARIOS)]
+    if not scenarios or any(item not in SCENARIOS for item in scenarios):
+        raise ValueError("invalid scenario group")
+    contract, role = scenarios[index % len(scenarios)]
     # One fifth stays unfiltered; Paskrig is not conditioned on one hand.
     select = sampling == "suitable" and index % 5 != 0 and contract != "paskrig"
     candidate_count = (4 if contract <= 8 else 8 if contract <= 10 else 16) if isinstance(contract, int) else 8
