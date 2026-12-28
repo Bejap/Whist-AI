@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import torch
 
-from training.train_declarer_cardplay import train, resource_status
-from whist_ai.model import load_training_checkpoint
+from training.train_declarer_cardplay import train, resource_status, save_snapshot
+from whist_ai.model import load_training_checkpoint, PolicyNetwork
 
 
 def arguments(directory, **kwargs):
@@ -21,6 +21,15 @@ def arguments(directory, **kwargs):
 
 
 class BoundedTrainingTests(unittest.TestCase):
+    def test_failed_snapshot_is_not_published(self):
+        with tempfile.TemporaryDirectory() as root:
+            network = PolicyNetwork()
+            optimizer = torch.optim.Adam(network.parameters())
+            with patch("training.train_declarer_cardplay.torch.save", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    save_snapshot(Path(root), network, optimizer, 0, {}, "test", [])
+            self.assertEqual(list(Path(root).iterdir()), [])
+
     @patch("training.train_declarer_cardplay._gpu_status", return_value=(40, 10))
     def test_resource_limit_is_detected(self, gpu):
         with patch("training.train_declarer_cardplay.psutil.virtual_memory") as memory:

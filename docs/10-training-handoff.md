@@ -1,5 +1,14 @@
 # Training handoff: observation version 5
 
+## Snapshot publication update
+
+New snapshots are written and fsynced to a temporary file in the checkpoint
+directory, then published with an exclusive hard link. A failed write is not
+published as a `.pt` checkpoint and existing snapshots are never replaced.
+This requires a filesystem supporting hard links. A sudden power failure can
+still affect filesystem metadata; retain earlier snapshots and validate loads.
+This change does not add parallel games or batched inference.
+
 The corrected patch is based on redesign commit d4e9b03. It hides the called
 card holder until the card is played. Direct loading of incompatible checkpoints
 is rejected. Only the explicit v4/rules-v1 weight migration described below is
@@ -13,8 +22,8 @@ and VRAM below 85% with the default limits. Pause time counts toward the wall
 clock deadline; snapshots continue during the pause. The deadline and checkpoint interval are checked at episode
 boundaries; a running episode, graph or filesystem operation may delay them.
 Each snapshot contains model, optimizer, RNG state and configuration. Writes
-are exclusive but not atomic; after a crash, choose an earlier valid snapshot
-if the newest cannot be loaded. The reward functions in phase 2 are training
+are published exclusively after writing; after a crash, choose an earlier valid
+snapshot if the newest cannot be loaded. The reward functions in phase 2 are training
 objectives and do not establish actual game-point settlement.
 
 The user clarified that Bordlaegger's hand is visible and that a failed Sol,
@@ -185,7 +194,7 @@ configuration restores pending data; an automated interrupted-versus-continuous
 test checks identical weights and random state. Episode counts include pending
 episodes: a checkpoint taken mid-batch has not yet used those games to update
 the weights. STOP and deadlines save them rather than force an early update.
-Snapshots remain non-atomic and deadlines are checked at episode boundaries.
+Snapshots are published after writing and deadlines are checked at episode boundaries.
 `--episodes` on resume is an additional count, and a fresh run directory is
 required. Metrics loss is blank for episodes that do not trigger an update.
 

@@ -11,6 +11,7 @@ import random
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -154,12 +155,19 @@ def save_snapshot(directory, network, optimizer, episode, config, reason, pendin
                 saved_at=stamp, reason=reason)
     if pending is not None:
         data["pending_episodes"] = pending
-    # Each file is new: a failed write cannot damage an earlier snapshot.
-    # A power loss can leave this file incomplete, so resume validates loading it.
-    with path.open("xb") as stream:
-        torch.save(data, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
+    # Publish only a fully written file, without replacing an existing snapshot.
+    # The temporary file is on the same filesystem so linking is atomic.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".snapshot-", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            torch.save(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     print(f"checkpoint={path} episode={episode} reason={reason}", flush=True)
     return path
 
