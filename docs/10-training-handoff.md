@@ -1,5 +1,59 @@
 # Training handoff: observation version 5
 
+## Interleaved batched PPO experiment (2026-12-28)
+
+`training.train_batched` interleaves separate games in one CPU thread and
+batches the learner's ready decisions in one network call on CPU or CUDA. This
+is concurrency, not parallel multicore simulation. Each controller owns its
+game, observations, legal mask, action and records. PPO's parameters are not
+updated until the complete on-policy episode batch has been collected. Numeric
+uses centered own-team tricks; nolo uses the existing terminal training reward.
+Numeric covers contracts 7–13 in declarer, partner and defender roles; nolo
+covers Sol, ren sol and bordlægger as declarer and defender, plus Paskrig as
+individual. No bidding model is trained. Opponents are fixed rule/tactical
+policies, not league opponents. Uniform fixed-contract scenarios omit auction
+history. The defaults start both models from random weights.
+
+Snapshots are written at complete cohort boundaries, at 50,000-episode
+boundaries, every 1,700 seconds by default, and at normal stop. A signal, STOP
+file, deadline or resource limit encountered during collection discards that
+cohort and restores its starting CPU/CUDA RNG state. Completed but not yet
+updated episodes are saved. An exception during collection or optimizer update
+does not create a new final checkpoint; use the last valid snapshot. Monitoring
+is sampled at most once per second and checks occur between game steps; an
+update, plot or filesystem operation can delay the limit/deadline/checkpoint.
+Resource limit stops rather than pauses this trainer. The run is not a hard
+real-time guarantee against a transient limit crossing.
+
+Resume in a **new** run directory with the same device, seed, scenario group,
+sampling, opponents and batch/update settings. `--episodes` is additional.
+Old trainer checkpoints cannot be directly resumed: their algorithm and
+configuration differ. This trainer does not offer a weight-import option;
+copying only weights would start a new experiment with a reset optimizer, RNG,
+episode count and pending batch, not resume. Interruption tests cover pending
+data and cancelled cohorts on CPU and CUDA. Ending a run at a partial cohort
+can change the batching and random draw order relative to an uninterrupted
+run; for exact matching split at an ordinary cohort boundary.
+
+Benchmarks and held-out comparisons are in `E:\Whist-batched-20261228-01`.
+Two sequential repetitions per family/device used 1,024 episodes each, seeds
+220001 and 220002, width 16, PPO batch 32, minibatch 256, two epochs and
+uniform deals. CPU versus CUDA, episodes/s excluding final plot and snapshot:
+numeric 292.6/212.1 versus 204.8/177.6; nolo 390.1/358.0 versus 252.0/227.6.
+Observed sampled peaks were 76.5% system RAM, 56°C, and 7.78% VRAM. Samples
+can miss short peaks; other desktop activity was present. CUDA was slower in
+both repeats for each family; these small timings do not establish strength.
+
+The paired fixed-deal evaluation uses seed 1920000000, 560 deals (20 per
+contract/role), deterministic learner and tactical table opponents. The old
+3,000-episode warm-start split checkpoints and two new 1,024-episode scratch
+CPU splits were each compared with the same tactical baseline. For numeric,
+mean own-team tricks were 5.85 old, 5.80/5.80 new, 6.65 tactical. For nolo,
+success was 22.1% old, 27.1%/25.7% new, 47.1% tactical. These small groups
+are exploratory; training budgets and initializations differ, and neither
+newest nor fastest is automatically strongest. Per-role results and graphs,
+paired rows and aggregate JSON are preserved in that directory.
+
 ## Snapshot publication update
 
 New snapshots are written and fsynced to a temporary file in the checkpoint
