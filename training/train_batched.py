@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from contextlib import contextmanager, nullcontext
 import json
 import signal
 import time
@@ -27,6 +28,25 @@ class RolloutStopped(Exception):
     pass
 
 
+class Timings:
+    """Exclusive wall-time spans; synchronize CUDA only in profiling runs."""
+    def __init__(self, device):
+        self.device = device
+        self.seconds = {}
+
+    @contextmanager
+    def span(self, name):
+        if self.device.startswith("cuda"):
+            torch.cuda.synchronize()
+        start = time.perf_counter()
+        try:
+            yield
+        finally:
+            if self.device.startswith("cuda"):
+                torch.cuda.synchronize()
+            self.seconds[name] = self.seconds.get(name, 0.0) + time.perf_counter() - start
+
+
 class QueuedAction:
     def __init__(self):
         self.action = None
@@ -38,53 +58,67 @@ class QueuedAction:
         return action
 
 
-def collect_cohort(network, device, indices, seed, scenarios, sampling, opponents, check):
+def collect_cohort(network, device, indices, seed, scenarios, sampling, opponents, check, timings=None):
     """Interleave distinct controllers; only player observations enter network."""
+    span = timings.span if timings else lambda name: nullcontext()
     games = []
-    for index in indices:
-        game, learner, role, deal_seed = make_general_scenario(index, seed, sampling, scenarios)
-        hand = tuple(game.hands[learner])
-        policies = [TacticalPolicy() if opponents == "tactical" or
-                    (opponents == "mixed" and (index + 1 + seat) % 2 == 0)
-                    else RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
-                    for seat in range(4)]
-        queued = QueuedAction()
-        policies[learner] = queued
-        games.append(dict(controller=GameController(game, policies), learner=learner,
-                          role=role, seed=deal_seed, hand=hand, queued=queued, transitions=[]))
+    with span("simulation"):
+        for index in indices:
+            game, learner, role, deal_seed = make_general_scenario(index, seed, sampling, scenarios)
+            hand = tuple(game.hands[learner])
+            policies = [TacticalPolicy() if opponents == "tactical" or
+                        (opponents == "mixed" and (index + 1 + seat) % 2 == 0)
+                        else RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
+                        for seat in range(4)]
+            queued = QueuedAction()
+            policies[learner] = queued
+            games.append(dict(controller=GameController(game, policies), learner=learner,
+                              role=role, seed=deal_seed, hand=hand, queued=queued, transitions=[]))
     while True:
         check()
         ready = []
-        for item in games:
-            ctl, learner = item["controller"], item["learner"]
-            while ctl.game.phase != "complete" and ctl.game.current_player != learner:
-                ctl.step()
-            if ctl.game.phase != "complete":
-                if ctl.game.phase != "play":
-                    raise ValueError("batched trainer supports card play only")
+        with span("simulation"):
+            for item in games:
+                ctl, learner = item["controller"], item["learner"]
+                while ctl.game.phase != "complete" and ctl.game.current_player != learner:
+                    ctl.step()
+                if ctl.game.phase != "complete":
+                    if ctl.game.phase != "play":
+                        raise ValueError("batched trainer supports card play only")
+                    ready.append(item)
+        with span("preparation_transfer"):
+            prepared = []
+            for item in ready:
+                ctl, learner = item["controller"], item["learner"]
                 legal = tuple(s * 13 + r for s, r in ctl.game.legal_cards(learner))
                 if not legal:
                     raise ValueError("empty legal card set")
                 state = torch.from_numpy(encode_observation(ctl.observation(learner)))
-                ready.append((item, state, legal))
-        if not ready:
+                prepared.append((item, state, legal))
+        if not prepared:
             return games
-        states = torch.stack([state for _, state, _ in ready]).to(device)
-        mask = torch.full((len(ready), 52), float("-inf"), device=device)
-        for row, (_, _, legal) in enumerate(ready):
-            mask[row, list(legal)] = 0
-        with torch.no_grad():
-            logits, values = network(states, "play")
-            dist = torch.distributions.Categorical(logits=logits + mask)
-            actions = dist.sample()
-            log_probs = dist.log_prob(actions)
-        actions, log_probs, values = actions.cpu().tolist(), log_probs.cpu().tolist(), values.cpu().tolist()
-        for (item, state, legal), action, log_prob, value in zip(ready, actions, log_probs, values):
-            if action not in legal:
-                raise ValueError("sampled illegal card")
-            item["transitions"].append((state, legal, action, log_prob, value))
-            item["queued"].action = divmod(action, 13)
-            item["controller"].step()
+        with span("preparation_transfer"):
+            states = torch.stack([state for _, state, _ in prepared]).to(device)
+            # One transfer replaces one device-side indexing operation per game.
+            mask_array = np.full((len(prepared), 52), -np.inf, dtype=np.float32)
+            for row, (_, _, legal) in enumerate(prepared):
+                mask_array[row, list(legal)] = 0
+            mask = torch.from_numpy(mask_array).to(device)
+        with span("model_action"):
+            with torch.no_grad():
+                logits, values = network(states, "play")
+                dist = torch.distributions.Categorical(logits=logits + mask)
+                actions = dist.sample()
+                log_probs = dist.log_prob(actions)
+        with span("preparation_transfer"):
+            actions, log_probs, values = actions.cpu().tolist(), log_probs.cpu().tolist(), values.cpu().tolist()
+        with span("simulation"):
+            for (item, state, legal), action, log_prob, value in zip(prepared, actions, log_probs, values):
+                if action not in legal:
+                    raise ValueError("sampled illegal card")
+                item["transitions"].append((state, legal, action, log_prob, value))
+                item["queued"].action = divmod(action, 13)
+                item["controller"].step()
 
 
 def train(args):
@@ -131,6 +165,8 @@ def train(args):
     reason = "complete"
     safe = True
     target = episode + args.episodes
+    timings = Timings(args.device) if getattr(args, "profile", False) else None
+    span = timings.span if timings else lambda name: nullcontext()
     fields = ["episode", "seed", "contract", "learner_role", "reward", "success", "own_team_tricks", "seven_trick_success", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds"]
     def check():
         nonlocal last_monitor, status
@@ -156,8 +192,12 @@ def train(args):
                 safe = False
                 try:
                     check()
-                    cohort = collect_cohort(network, args.device, range(episode, episode + count), args.seed,
-                                            scenarios, args.sampling, args.opponents, check)
+                    if timings:
+                        cohort = collect_cohort(network, args.device, range(episode, episode + count), args.seed,
+                                                scenarios, args.sampling, args.opponents, check, timings)
+                    else:
+                        cohort = collect_cohort(network, args.device, range(episode, episode + count), args.seed,
+                                                scenarios, args.sampling, args.opponents, check)
                     check()
                 except RolloutStopped as exc:
                     torch.set_rng_state(cpu_rng)
@@ -183,24 +223,32 @@ def train(args):
                                      seven_trick_success=seven, loss="", ram_percent=status[0], gpu_c=status[1],
                                      vram_percent=status[2], seconds=round(time.monotonic()-started, 3)))
                 if len(pending) == args.batch_episodes:
-                    rows[-1]["loss"] = update_ppo_batch(network, optimizer, pending, args.update_epochs, args.minibatch_size, args.device)
+                    with span("ppo_update"):
+                        rows[-1]["loss"] = update_ppo_batch(network, optimizer, pending, args.update_epochs, args.minibatch_size, args.device)
                     pending = []
                 writer.writerows(rows); f.flush()
                 safe = True
                 now = time.monotonic()
                 if episode % 50000 == 0 or now - last_save >= args.checkpoint_seconds:
-                    save_snapshot(checkpoint_dir, network, optimizer, episode, config, "periodic", pending)
+                    with span("checkpoint"):
+                        save_snapshot(checkpoint_dir, network, optimizer, episode, config, "periodic", pending)
                     last_save = time.monotonic()
                 if now - last_graph >= args.graph_seconds:
-                    plot_general_cardplay(metrics, graph); last_graph = time.monotonic()
+                    with span("graph"):
+                        plot_general_cardplay(metrics, graph)
+                    last_graph = time.monotonic()
     finally:
         signal.signal(signal.SIGINT, old_handler)
         if safe:
-            save_snapshot(checkpoint_dir, network, optimizer, episode, config, "final", pending)
+            with span("checkpoint"):
+                save_snapshot(checkpoint_dir, network, optimizer, episode, config, "final", pending)
         else:
             print("Interrupted during commit/update: resume from an earlier checkpoint", flush=True)
         if episode > target - args.episodes:
-            plot_general_cardplay(metrics, graph)
+            with span("graph"):
+                plot_general_cardplay(metrics, graph)
+        if timings:
+            (args.run_dir / "profile.json").write_text(json.dumps({"seconds": timings.seconds, "wall_seconds": time.monotonic() - started, "episode": episode, "reason": reason}, indent=2), encoding="utf-8")
     print(f"episode={episode} pending={len(pending)} reason={reason} seconds={time.monotonic()-started:.3f} metrics={metrics} graph={graph}", flush=True)
 
 
@@ -208,6 +256,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--run-dir", type=Path, required=True)
     p.add_argument("--resume", type=Path)
+    p.add_argument("--profile", action="store_true", help="measure synchronized wall-time spans (adds overhead)")
     p.add_argument("--scenario-group", choices=("numeric", "nolo"), required=True)
     p.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     p.add_argument("--sampling", choices=("uniform", "suitable"), default="uniform")

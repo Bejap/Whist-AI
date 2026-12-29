@@ -1,5 +1,69 @@
 # Training handoff: observation version 5
 
+## Batched inference profiling and CPU mask (2026-12-29)
+
+`training.train_batched --profile` writes `profile.json` containing exclusive
+wall-clock spans for simulation, preparation/transfers, action selection, PPO
+updates, checkpoint writes and plotting. Profiling synchronizes CUDA around
+spans and introduces overhead; unclassified wall time includes monitoring,
+episode bookkeeping, metrics and profiling overhead. In the 512-episode
+numeric 16/32 reference profile, CPU versus CUDA seconds were simulation
+0.44/0.46, preparation/transfers 0.28/0.71, action selection 0.31/0.99,
+PPO 0.70/0.68, checkpoint 0.04/0.03 and graph 0.95/0.46. The graph includes
+one-time startup overhead. Profiles are diagnostic, not throughput timings.
+
+The legal-card mask is now constructed in CPU memory and transferred once
+instead of issuing GPU indexing operations for each game. No rule, reward,
+observation, PPO formula, checkpoint configuration or policy version was
+changed. Thirty-two matching old/new 1,024-game runs had exactly identical
+model weights and relevant RNG state on the same device. Old-version
+checkpoints with 66 pending episodes resumed through an update identically
+with the old and new code, for each family and CPU/CUDA, including optimizer
+and RNG. Profiling itself is tested not to alter results. Existing snapshots
+remain valid when the original configuration is retained.
+
+Unprofiled 1,024-game experiments compared cohort sizes 16, 32, 64 and 128
+with fixed 128-game PPO batches, minibatch 256 and two epochs; the earlier
+16/32 setting was also measured. Two seeds were run for each CPU/GPU pair.
+The strongest candidates were repeated with 2,048 games, three seeds, and
+alternating CPU/GPU order. At cohort/batch 128/128, CPU versus CUDA averaged
+371.5 versus 418.8 games/s for numeric and 537.9 versus 582.5 for nolo.
+This is approximately 12.7% and 8.3% higher CUDA throughput in these short
+trials, not a guarantee for a longer run. Seeds/deals are matched, but CPU and
+CUDA random draws yield different card trajectories. Timing excludes final
+checkpoint/plot; see the recorded full timing and sampled resource columns.
+
+Increasing PPO batch 32 to 128 changes how often the policy is updated and
+changes its advantage normalization and optimizer update grouping. A paired
+560-deal evaluation (20 per contract/role; two training seeds) compared the
+original 16/32 CPU experiment with the 128/128 CUDA experiment. Numeric own
+team tricks were 5.67/5.67 for the former, 5.64/5.71 for the latter and 6.46
+for tactical. Nolo success was 27.1%/25.7%, 21.4%/25.7% and 40.7% tactical.
+These are exploratory: changing device and cohort as well as PPO batch
+confounds attribution; the sample cannot rule out meaningful strength loss.
+The intended additional 16/32 versus 16/128 CPU-only strength evaluation
+remains outstanding. Do not select a model or claim equivalent playing strength
+from throughput alone.
+
+An isolated simulation/IPC experiment compared sequential simulation with two
+Windows worker processes, sending independent game states each decision round.
+For 512 numeric games the serial runs took 0.43–0.62 s and the process runs
+2.04–2.37 s, including pool startup; indexed results matched. This is not a
+complete parallel PPO trainer, but the tested design did not justify adding
+workers and their checkpoint/communication complexity.
+
+Results, manifests, per-episode metrics, graphs, profiles, indexed IPC and
+resume comparisons are in `E:\Whist-profile-20261229-01`. The throughput trials
+recorded 1,024 or 2,048 episodes each and used own-team trick reward for
+numeric and existing terminal training reward for nolo. Example refresh:
+`python -c "from pathlib import Path; from training.plot_metrics import plot_general_cardplay; p=Path(r'E:\Whist-profile-20261229-01\verify_numeric_320101_128_cuda'); plot_general_cardplay(p/'metrics.csv', p/'graphs'/'progress.png')"`.
+The long-run recommendation is provisional: use CUDA 128/128 only as a speed
+experiment, not a proven strength improvement. At the end of testing another
+GPU-using game became active; an additional profile stopped at the 80% RAM
+guard after 128 games. Further profile and isolated strength runs were not
+started to avoid interfering with that activity. Resource sampling is not a
+hard real-time ceiling and can detect a transient crossing after it occurs.
+
 ## Interleaved batched PPO experiment (2026-12-28)
 
 `training.train_batched` interleaves separate games in one CPU thread and

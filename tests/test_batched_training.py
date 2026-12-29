@@ -1,4 +1,5 @@
 import argparse
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,22 @@ def args(path, **kw):
 
 
 class BatchedTests(unittest.TestCase):
+    @patch("training.train_batched.resource_status", return_value=(70, 40, 10, None))
+    def test_profiling_preserves_training_and_records_phases(self, _resource):
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device), tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                train(args(root / "normal", device=device))
+                train(args(root / "profile", device=device, profile=True))
+                normal = torch.load(next((root / "normal" / "checkpoints").glob("*.pt")), map_location="cpu", weights_only=False)
+                profiled = torch.load(next((root / "profile" / "checkpoints").glob("*.pt")), map_location="cpu", weights_only=False)
+                self.assertEqual(normal["config"], profiled["config"])
+                for name in normal["model"]:
+                    self.assertTrue(torch.equal(normal["model"][name], profiled["model"][name]), name)
+                phases = json.loads((root / "profile" / "profile.json").read_text())["seconds"]
+                self.assertTrue({"simulation", "preparation_transfer", "model_action", "ppo_update", "checkpoint", "graph"} <= phases.keys())
+                self.assertTrue(all(value >= 0 for value in phases.values()))
+
     @patch("training.train_batched.resource_status", return_value=(70, 40, 10, None))
     def test_interrupted_inflight_cohort_is_replayed(self, _resource):
         cohorts = 0
