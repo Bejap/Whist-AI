@@ -1,5 +1,38 @@
 # Training handoff: observation version 5
 
+## Isolated PPO batch strength comparison (2026-12-29)
+
+The outstanding 16/32 versus 16/128 evaluation was completed on CPU using
+the previously trained 1,024-game snapshots with seeds 310101 and 310102.
+Within each pair, initialization seed, device, cohort size 16, learning rate,
+two update epochs, minibatch size 256, uniform scenario sampling and mixed
+training opponents match; only PPO episode batch size differs. The CPU mask
+optimization was previously checked to preserve results bit-for-bit for the
+same configuration. Different update times naturally lead to different
+subsequent trajectories; this is part of the treatment.
+
+Each pair was evaluated deterministically against tactical opponents on the
+same 560 scenarios at seed 1930000000, with 20 deals per contract/role. All
+scenario IDs, deal seeds, roles and seats were checked to match, as were the
+tactical baseline outcomes. PPO 32 versus 128 mean own-team tricks were
+5.669 versus 5.714 for training seed 310101 and 5.674 versus 5.564 for seed
+310102; the tactical baseline was 6.462. Nolo success rates were 27.1% versus
+25.0% and 25.7% versus 26.4%, respectively, versus 40.7% tactical. Approximate
+paired-deal 95% intervals for PPO 128 minus 32 were [-0.055, 0.145] and
+[-0.207, -0.012] own-team tricks, and [-5.9, 3.6] and [-4.7, 6.2] percentage
+points in nolo. These intervals address deal variation conditional on each
+trained pair, not uncertainty over training seeds; there are only two seeds,
+20 examples per contract/role, and multiple comparisons. The results do not
+establish that either batch size is generally stronger or equivalent.
+
+Machine-readable summaries, including contract/role breakdowns, are in
+`E:\Whist-profile-20261229-01\isolated_batch_comparison.json`; the paired
+metrics and graphs are `strength_reference_31010{1,2}` and
+`strength_batch128_cpu_31010{1,2}`. Evaluation uses the existing 80% RAM,
+80°C and 90% VRAM sampled resource guard. Initial RAM was 61%; the guard was
+checked every 16 scenarios. No continuous resource peak was recorded. No new
+training was started and the old results were not overwritten.
+
 ## Batched inference profiling and CPU mask (2026-12-29)
 
 `training.train_batched --profile` writes `profile.json` containing exclusive
@@ -41,9 +74,9 @@ team tricks were 5.67/5.67 for the former, 5.64/5.71 for the latter and 6.46
 for tactical. Nolo success was 27.1%/25.7%, 21.4%/25.7% and 40.7% tactical.
 These are exploratory: changing device and cohort as well as PPO batch
 confounds attribution; the sample cannot rule out meaningful strength loss.
-The intended additional 16/32 versus 16/128 CPU-only strength evaluation
-remains outstanding. Do not select a model or claim equivalent playing strength
-from throughput alone.
+The separate CPU-only comparison above addresses that confounding, but its
+limited sample still cannot establish equivalence. Do not select a model or
+claim equivalent playing strength from throughput alone.
 
 An isolated simulation/IPC experiment compared sequential simulation with two
 Windows worker processes, sending independent game states each decision round.
@@ -61,7 +94,8 @@ The long-run recommendation is provisional: use CUDA 128/128 only as a speed
 experiment, not a proven strength improvement. At the end of testing another
 GPU-using game became active; an additional profile stopped at the 80% RAM
 guard after 128 games. Further profile and isolated strength runs were not
-started to avoid interfering with that activity. Resource sampling is not a
+started at that time to avoid interfering with that activity; the isolated
+strength run was completed later as described above. Resource sampling is not a
 hard real-time ceiling and can detect a transient crossing after it occurs.
 
 ## Interleaved batched PPO experiment (2026-12-28)
