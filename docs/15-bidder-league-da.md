@@ -1,9 +1,10 @@
 ﻿# Meldeliga, regler v4
 
-**Status: ikke klar til et længere træningsforløb.** 7 uden trumf er entydig;
-en eventuel pligt til at *afgive* en 7-melding er ikke afklaret. Om og hvornår
-alle må passe skal bekræftes, inden der køres ny meldetræning med rigtige
-checkpoints. Test med syntetiske vægte er ikke en styrkeprøve.
+**Status: auktionsreglen er afklaret; kun ressourcegrænsen spærrer for prøven.**
+Brugeren har bekræftet, at ingen er tvunget til at melde 7. En vundet
+7-kontrakt spilles altid uden trumf, og fire pas giver stadig paskrig.
+Kort træning og holdout med de rigtige checkpoints mangler. Test med
+syntetiske vægte er ikke en styrkeprøve.
 
 ## Kilder og bevarelse
 
@@ -107,6 +108,6 @@ Holdout skal bruge samme usete givninger for alle kandidater, mod en fast
 taktisk melder og mindst én tidligere vægtversion. Der logges første valg
 og alle meldevalg, succes, gennemsnitsreward, rolle, kortspiller og
 modstanderpanel. Kontrakt- eller sologrupper med under 100 spil markeres
-som små stikprøver. Før en lang kørsel skal den konkrete 7-auktionsregel
-afklares, RAM under 80 %, og en kort rigtig prøve med filbaseret stop,
-genoptagelse og holdout gennemføres.
+som små stikprøver. Før en lang kørsel skal RAM være under 80 %,
+og en kort rigtig prøve med filbaseret stop, genoptagelse og holdout
+gennemføres. Grafgenerering kræver ekstra margin (under 75 % RAM).
