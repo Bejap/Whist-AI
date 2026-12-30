@@ -9,9 +9,9 @@ om før de ældre fasegates, er beskrevet i [12-bidder-pilot-da.md](12-bidder-pi
 Det er et separat forsøg og ikke en påstand om, at fasegates er bestået.
 Opfølgningen om paskollaps og makkerkort er dokumenteret i
 [13-bidder-diagnosis-da.md](13-bidder-diagnosis-da.md).
-Seneste status for videre-træning og den aktuelle ressourceblocker er i
+Seneste status for videre-træning og de korte sikkerhedstests er i
 [14-bidder-finetune-status-da.md](14-bidder-finetune-status-da.md); den
-erstatter ældre forslag om at starte et længere meldeforløb nu.
+erstatter ældre forslag til et længere meldeforløb.
 
 This directory defines the new build in phases. The old training branch remains available as a historical baseline; this branch starts with design and verification before expensive training.
 

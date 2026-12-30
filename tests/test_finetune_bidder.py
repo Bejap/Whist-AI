@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from training.finetune_bidder import game_episode, train
+from training.finetune_bidder import game_episode, resource_status, train
 from training.evaluate_finetuned_bidder import evaluate
 from training.bidder_game import uses_model
 from training.train_declarer_cardplay import save_snapshot
@@ -30,6 +30,18 @@ def final(path):
 
 
 class FineTuneTests(unittest.TestCase):
+    @patch("training.finetune_bidder._gpu_status")
+    @patch("training.finetune_bidder.psutil.virtual_memory")
+    def test_resource_limits_stop_at_threshold(self, memory, gpu):
+        memory.return_value.percent = 80
+        gpu.return_value = (40, 10)
+        self.assertEqual(resource_status(80, 80, 90)[3], "RAM limit")
+        memory.return_value.percent = 70
+        gpu.return_value = (80, 10)
+        self.assertEqual(resource_status(80, 80, 90)[3], "GPU temperature limit")
+        gpu.return_value = (40, 90)
+        self.assertEqual(resource_status(80, 80, 90)[3], "GPU memory limit")
+
     @patch("training.finetune_bidder.resource_status", return_value=(60, 40, 10, None))
     def test_exact_resume_freezes_card_and_declaration_heads(self, guard):
         torch.set_num_threads(1)

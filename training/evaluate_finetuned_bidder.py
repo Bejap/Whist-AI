@@ -42,8 +42,12 @@ def plot(rows, path):
         vals = []
         for method in methods:
             data = [float(r[field]) for r in rows if r["method"] == method and r[field] != ""]
-            vals.append(statistics.mean(data) if data else 0)
+            vals.append(statistics.mean(data) if data else math.nan)
         axes[0 if field == "utility" else 1].bar(methods, vals)
+        if field == "p_pass":
+            for index, value in enumerate(vals):
+                if math.isnan(value):
+                    ax.text(index, .03, "ikke relevant", ha="center", va="bottom", rotation=90, fontsize=8)
         ax.tick_params(axis="x", labelrotation=35); ax.set_ylabel(ylabel)
     axes[0].axhline(0, color="black", linewidth=.8); axes[1].set_ylim(0, 1)
     fig.tight_layout(); path.parent.mkdir(parents=True, exist_ok=True); fig.savefig(path, dpi=120); plt.close(fig)
