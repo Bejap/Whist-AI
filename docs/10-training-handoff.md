@@ -1,5 +1,35 @@
 # Training handoff: observation version 5
 
+## Readable training timelines
+
+New batched training runs produce `graphs/traening_egne_stik.png` (numeric)
+or `graphs/traening_reward.png` (nolo) and `graphs/traening_kontrakter.png`.
+They are line charts from the flushed training rows rather than whole-run bar
+charts. Each point summarizes the role's observations in a non-overlapping
+50,000-game window; axes use absolute episode numbers and separate role panels.
+An open marker denotes the last incomplete window. Numeric contract curves
+show declarer-team contract success, inverting defender success. For nolo they
+show success for the learner's own role. Training sampling and opponents differ
+from held-out tests; neither chart proves strength against a fixed baseline.
+Graph aggregates are maintained incrementally with bounded memory. A resumed
+run has its own metrics and plots and is not silently combined with earlier
+run files or checkpoints. Graph generation does not change policy state.
+
+For an already running older process, build new timelines without touching its
+existing `progress.png` (the first scan streams a snapshot of the flushed CSV):
+
+```powershell
+.\.venv-cuda\Scripts\python.exe -m training.plot_training_timeline `
+  --metrics 'E:\Whist-Numeric-GPU-20261229-02\metrics.csv' `
+  --output-dir 'E:\Whist-Numeric-GPU-20261229-02\graphs'
+```
+
+Optionally add `--watch-seconds 60 --stop-pid PROCESS_ID` for incremental
+updates until that trainer exits, or stop the watcher with Ctrl+C. The watcher
+uses below-normal priority and stops at 75% system RAM, 80°C or 90% VRAM to
+leave room for the trainer; checks are sampled rather than a hard ceiling.
+It never starts or stops training. Each graph file is replaced atomically.
+
 ## Isolated PPO batch strength comparison (2026-12-29)
 
 The outstanding 16/32 versus 16/128 evaluation was completed on CPU using

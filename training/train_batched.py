@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from training.general_scenarios import SCENARIOS, make_general_scenario, numeric_team_objective, scenario_outcome
-from training.plot_metrics import plot_general_cardplay
+from training.plot_training_timeline import Timeline, plot_timeline
 from training.train_declarer_cardplay import resource_status, save_snapshot, update_ppo_batch
 from whist_ai.model import PolicyNetwork, encode_observation, load_training_checkpoint
 from whist_ai.policies import RulePolicy, TacticalPolicy
@@ -153,7 +153,9 @@ def train(args):
     (args.run_dir / "manifest.json").write_text(json.dumps({"config": config, "arguments": vars(args)}, indent=2, default=str), encoding="utf-8")
     checkpoint_dir = args.run_dir / "checkpoints"
     metrics = args.run_dir / "metrics.csv"
-    graph = args.run_dir / "graphs" / "progress.png"
+    graph_dir = args.run_dir / "graphs"
+    graph = graph_dir / ("traening_egne_stik.png" if args.scenario_group == "numeric" else "traening_reward.png")
+    timeline = Timeline()
     stop = False
     def request_stop(signum, frame):
         nonlocal stop
@@ -227,6 +229,8 @@ def train(args):
                         rows[-1]["loss"] = update_ppo_batch(network, optimizer, pending, args.update_epochs, args.minibatch_size, args.device)
                     pending = []
                 writer.writerows(rows); f.flush()
+                for row in rows:
+                    timeline.add(row)
                 safe = True
                 now = time.monotonic()
                 if episode % 50000 == 0 or now - last_save >= args.checkpoint_seconds:
@@ -235,7 +239,7 @@ def train(args):
                     last_save = time.monotonic()
                 if now - last_graph >= args.graph_seconds:
                     with span("graph"):
-                        plot_general_cardplay(metrics, graph)
+                        plot_timeline(timeline, graph_dir)
                     last_graph = time.monotonic()
     finally:
         signal.signal(signal.SIGINT, old_handler)
@@ -246,7 +250,7 @@ def train(args):
             print("Interrupted during commit/update: resume from an earlier checkpoint", flush=True)
         if episode > target - args.episodes:
             with span("graph"):
-                plot_general_cardplay(metrics, graph)
+                plot_timeline(timeline, graph_dir)
         if timings:
             (args.run_dir / "profile.json").write_text(json.dumps({"seconds": timings.seconds, "wall_seconds": time.monotonic() - started, "episode": episode, "reason": reason}, indent=2), encoding="utf-8")
     print(f"episode={episode} pending={len(pending)} reason={reason} seconds={time.monotonic()-started:.3f} metrics={metrics} graph={graph}", flush=True)
