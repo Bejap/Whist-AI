@@ -7,6 +7,8 @@ afsnit nedenfor, hvor de foreslår én fælles kortspiller.
 Det afgrænsede meldemodel- og rewardforsøg, som brugeren udtrykkeligt har bedt
 om før de ældre fasegates, er beskrevet i [12-bidder-pilot-da.md](12-bidder-pilot-da.md).
 Det er et separat forsøg og ikke en påstand om, at fasegates er bestået.
+Opfølgningen om paskollaps og makkerkort er dokumenteret i
+[13-bidder-diagnosis-da.md](13-bidder-diagnosis-da.md).
 
 This directory defines the new build in phases. The old training branch remains available as a historical baseline; this branch starts with design and verification before expensive training.
 
