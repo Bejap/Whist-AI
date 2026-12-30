@@ -31,6 +31,12 @@ require zero tricks, and aces rank low in these three contracts and Paskrig.
 Rules version 3 ends Sol, Ren sol and Bordlaegger as soon as the trick that
 causes failure is completed; the user explicitly confirmed this for all three.
 
+Rules version 4 makes every accepted 7 contract no-trump. The winning bidder
+skips the trump phase and calls an ace in any suit, or a king if holding all
+four aces. An own card is legal and makes the game one against three. A
+fixed-contract 7 scenario must also omit trump. This describes what happens
+after a 7 bid wins; it does not add a mandatory auction action.
+
 For numeric contracts the called partner card identifies the partner when it
 is played; before then its holder can infer their own role from their hand,
 but other players must not be given the hidden partner identity. This also

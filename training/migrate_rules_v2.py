@@ -1,4 +1,4 @@
-"""Copy v5/rules-v2 weights to a rules-v3 warm start; never resume old optimizer."""
+"""Copy v5/rules-v2 weights to a current-rules warm start; never resume old optimizer."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -22,7 +22,7 @@ def migrate(source: Path, destination: Path):
                   rules_version=RULES_VERSION, policy_role=data["policy_role"], episode=0,
                   initialization=dict(source=str(source), source_sha256=hashlib.sha256(raw).hexdigest(),
                                       source_episode=data.get("episode"), source_rules_version=2,
-                                      rules_change="failed nolo ends after the trick", optimizer="reset"))
+                                      rules_change="failed nolo ends after the trick; 7 has no trump", optimizer="reset"))
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("xb") as file:
         torch.save(result, file)

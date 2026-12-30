@@ -1,5 +1,9 @@
 # Kontrolleret videre-træning: kort forsøg
 
+**Historisk dokument (regler v3).** Kommandoerne nedenfor beskriver den gamle
+træner og kan ikke genoptage under regler v4. Se
+[status for meldeligaen](15-bidder-league-da.md).
+
 Status: En **kontrolleret længere prøve kan startes af brugeren**, men hverken
 en styrkeforbedring eller stabilitet i fem timer er dokumenteret. Efter den
 første diskprøve blev stoppet af RAM-vagten ved 80,5 %, faldt RAM igen, og de

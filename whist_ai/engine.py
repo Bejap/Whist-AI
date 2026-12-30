@@ -75,16 +75,19 @@ class WhistGame:
             return
         if declarer not in range(4):
             raise GameStateError("a fixed contract requires a declarer")
+        if isinstance(normalized, int):
+            if normalized == 7 and trump_suit is not None:
+                raise GameStateError("a 7 contract must be played without trump")
+            if normalized != 7 and trump_suit not in range(4):
+                raise GameStateError("a numeric fixed contract requires a trump suit")
+            if partner_suit not in range(4) or partner_suit == trump_suit:
+                raise GameStateError("partner suit must be legal and differ from any trump")
         self.current_bid = normalized
         self.declarer = declarer
         self.passed_players = set()
         if normalized in NOLO_BIDS:
             self._start_tricks((self.dealer + 1) % 4)
             return
-        if trump_suit not in range(4):
-            raise GameStateError("a numeric fixed contract requires a trump suit")
-        if partner_suit not in range(4) or partner_suit == trump_suit:
-            raise GameStateError("a numeric fixed contract requires a distinct partner suit")
         self.trump_suit = trump_suit
         self.partner_suit = partner_suit
         partner_rank = 11 if self._holds_all_aces(declarer) else 12
@@ -199,6 +202,10 @@ class WhistGame:
     def _start_contract(self) -> None:
         if self.current_bid in NOLO_BIDS:
             self._start_tricks((self.dealer + 1) % 4)
+        elif self.current_bid == 7:
+            self.trump_suit = None
+            self.phase = "choose_partner"
+            self.current_player = self.declarer
         else:
             self.phase = "choose_trump"
             self.current_player = self.declarer

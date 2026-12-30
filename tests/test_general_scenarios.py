@@ -140,7 +140,7 @@ class GeneralScenariosTests(unittest.TestCase):
         game.bid(declarer, 7)
         for _ in range(3):
             game.pass_bid(game.current_player)
-        game.choose_trump(declarer, 0)
+        self.assertIsNone(game.trump_suit)
         game.choose_partner_suit(declarer, 1)
         self.assertEqual(game.partner_card, (1, 11))
 
@@ -148,7 +148,7 @@ class GeneralScenariosTests(unittest.TestCase):
         for dealer in range(4):
             for contract in (*range(7, 14), "sol", "ren sol", "bordlaegger", "paskrig"):
                 game = WhistGame(seed=19, dealer=dealer)
-                game.start_fixed_contract(contract, declarer=(dealer + 2) % 4, trump_suit=0, partner_suit=1)
+                game.start_fixed_contract(contract, declarer=(dealer + 2) % 4, trump_suit=None if contract == 7 else 0, partner_suit=1)
                 self.assertEqual(game.current_player, (dealer + 1) % 4, (dealer, contract))
 
     def test_player_after_dealer_leads_after_auction(self):
@@ -160,14 +160,15 @@ class GeneralScenariosTests(unittest.TestCase):
             game.pass_bid(game.current_player)
             game.pass_bid(game.current_player)
             if isinstance(contract, int):
-                game.choose_trump(declarer, 0)
+                if contract != 7:
+                    game.choose_trump(declarer, 0)
                 game.choose_partner_suit(declarer, 1)
             self.assertEqual(game.current_player, 1)
 
     def test_aces_are_low_in_nolo_and_paskrig_and_high_in_numeric(self):
         for contract in ("sol", "ren sol", "bordlaegger", "paskrig", 7):
             game = WhistGame(seed=19, dealer=0)
-            game.start_fixed_contract(contract, declarer=0, trump_suit=1, partner_suit=2)
+            game.start_fixed_contract(contract, declarer=0, trump_suit=None if contract == 7 else 1, partner_suit=2)
             game.trick_cards = [(0, (0, 12)), (1, (0, 0)), (2, (2, 5)), (3, (3, 5))]
             self.assertEqual(game._trick_winner(), 0 if contract == 7 else 1, contract)
 

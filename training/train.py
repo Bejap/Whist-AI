@@ -17,21 +17,22 @@ from whist_ai.resources import wait_for_gpu, wait_for_memory
 from whist_ai.simulator import GameController
 
 
-def update_policy(policy: LearnedPolicy, optimizer: torch.optim.Optimizer, reward: float, epochs: int) -> float:
+def update_policy(policy: LearnedPolicy, optimizer: torch.optim.Optimizer, reward: float, epochs: int,
+                  *, fixed_advantage: bool = False) -> float:
     if not policy.transitions:
         return 0.0
     losses = []
     target = torch.tensor(reward, dtype=torch.float32, device=policy.device)
     for _ in range(epochs):
         loss = torch.zeros((), device=policy.device)
-        for state, phase, legal_indices, action, old_log_probability, _ in policy.transitions:
+        for state, phase, legal_indices, action, old_log_probability, old_value in policy.transitions:
             logits, value = policy.network(state, phase)
             mask = torch.full_like(logits, float("-inf"))
             mask[list(legal_indices)] = 0.0
             distribution = Categorical(logits=logits + mask)
             log_probability = distribution.log_prob(action)
             ratio = torch.exp(log_probability - old_log_probability.detach())
-            advantage = target - value.detach()
+            advantage = target - (old_value if fixed_advantage else value.detach())
             clipped = torch.clamp(ratio, 0.8, 1.2) * advantage
             policy_loss = -torch.minimum(ratio * advantage, clipped)
             value_loss = 0.5 * (value - target).pow(2)

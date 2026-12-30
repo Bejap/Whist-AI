@@ -18,7 +18,7 @@ MAX_BID_EVENTS = 14  # At most ten distinct bids and four passes.
 OBSERVATION_SIZE = LEGACY_OBSERVATION_SIZE + 52 + 3 + MAX_BID_EVENTS * 44
 OBSERVATION_VERSION = 5
 ACTION_SPACE_VERSION = 1
-RULES_VERSION = 3  # Version 3 ends failed nolo contracts immediately after the trick.
+RULES_VERSION = 4  # Version 4 makes numeric 7 a no-trump contract.
 PHASE_INDEX = {"bidding": 0, "choose_trump": 1, "choose_partner": 2, "play": 3}
 
 

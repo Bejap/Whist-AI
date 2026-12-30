@@ -21,7 +21,7 @@ class ObservationV5Tests(unittest.TestCase):
         observations = []
         for contract in (*BID_ORDER, "paskrig"):
             game = WhistGame(seed=7)
-            game.start_fixed_contract(contract, declarer=0, trump_suit=0, partner_suit=1)
+            game.start_fixed_contract(contract, declarer=0, trump_suit=None if contract == 7 else 0, partner_suit=1)
             obs = GameController(game, [RulePolicy()] * 4).observation(game.current_player)
             observations.append(encode_observation(obs))
         self.assertEqual(len({vector.tobytes() for vector in observations}), len(observations))
@@ -32,7 +32,7 @@ class ObservationV5Tests(unittest.TestCase):
         policy = LearnedPolicy(PolicyNetwork(), deterministic=True)
         for contract in (*BID_ORDER, "paskrig"):
             game = WhistGame(seed=7)
-            game.start_fixed_contract(contract, declarer=0, trump_suit=0, partner_suit=1)
+            game.start_fixed_contract(contract, declarer=0, trump_suit=None if contract == 7 else 0, partner_suit=1)
             controller = GameController(game, [policy] * 4)
             for seat in range(4):
                 game.current_player = seat
@@ -63,7 +63,7 @@ class ObservationV5Tests(unittest.TestCase):
 
     def test_called_card_is_public_but_hidden_holder_is_not(self):
         game = WhistGame(seed=22)
-        game.start_fixed_contract(7, declarer=0, trump_suit=0, partner_suit=1)
+        game.start_fixed_contract(7, declarer=0, partner_suit=1)
         controller = GameController(game, [RulePolicy()] * 4)
         obs = controller.observation(0)
         self.assertEqual(obs["called_card"], game.partner_card)
@@ -80,7 +80,7 @@ class ObservationV5Tests(unittest.TestCase):
 
     def test_swapping_hidden_hands_does_not_change_observer_input(self):
         game = next(g for seed in range(100) if (g := WhistGame(seed=seed))
-                    and (g.start_fixed_contract(7, declarer=0, trump_suit=0, partner_suit=1) is None)
+                    and (g.start_fixed_contract(7, declarer=0, partner_suit=1) is None)
                     and g.partner_player != 0)
         controller = GameController(game, [RulePolicy()] * 4)
         before = encode_observation(controller.observation(0))
@@ -101,7 +101,7 @@ class ObservationV5Tests(unittest.TestCase):
             def choose_card(self, observation, legal_cards):
                 return (99, 99)
         game = WhistGame(seed=7)
-        game.start_fixed_contract(7, declarer=0, trump_suit=0, partner_suit=1)
+        game.start_fixed_contract(7, declarer=0, partner_suit=1)
         controller = GameController(game, [BadPolicy()] * 4)
         before = copy.deepcopy(game.hands)
         with self.assertRaises(GameStateError):

@@ -52,7 +52,9 @@ def make_general_scenario(index, seed, sampling="uniform", scenarios=SCENARIOS):
         if select and isinstance(contract, int):
             trump = max(range(4), key=lambda s: (sum(1 for suit, _ in game.hands[declarer] if suit == s),
                                                   sum(rank for suit, rank in game.hands[declarer] if suit == s), -s))
-        partner_suit = (trump + rng.randrange(1, 4)) % 4
+        partner_suit = rng.randrange(4) if contract == 7 else (trump + rng.randrange(1, 4)) % 4
+        if contract == 7:
+            trump = None
         game.start_fixed_contract(contract, declarer=declarer, trump_suit=trump, partner_suit=partner_suit)
         if role == "partner" and game.partner_player == declarer:
             continue

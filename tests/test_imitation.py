@@ -29,7 +29,7 @@ class ImitationTests(unittest.TestCase):
         network = PolicyNetwork()
         policy = LearnedPolicy(network)
         game = WhistGame(seed=7)
-        game.start_fixed_contract(7, declarer=0, trump_suit=0, partner_suit=1)
+        game.start_fixed_contract(7, declarer=0, partner_suit=1)
         reward = GameController(game, [policy, TacticalPolicy(), TacticalPolicy(), TacticalPolicy()]).run()[0]
         other = LearnedPolicy(copy.deepcopy(network))
         other.transitions = list(policy.transitions)
@@ -88,7 +88,7 @@ class ImitationTests(unittest.TestCase):
 
     def test_teacher_only_records_legal_action_and_player_observation(self):
         game = WhistGame(seed=7)
-        game.start_fixed_contract(7, declarer=0, trump_suit=0, partner_suit=1)
+        game.start_fixed_contract(7, declarer=0, partner_suit=1)
         teacher = DemonstrationPolicy()
         controller = GameController(game, [teacher] * 4)
         controller.run()

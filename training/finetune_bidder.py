@@ -1,14 +1,13 @@
-"""Experimental CPU-only bidder fine-tune; E: resume validation still pending.
-
-Do not use for a long run until the checks in docs/14-bidder-finetune-status-da.md pass.
-"""
+"""Bounded numeric bidding PPO against a frozen opponent league."""
 
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import hashlib
 import json
+import math
 import os
 import platform
 import random
@@ -22,7 +21,7 @@ import numpy as np
 import psutil
 import torch
 
-from training.bidder_candidates import PartnerAwareTactical
+from training.bidder_candidates import ConservativeNumericTactical, PartnerAwareTactical
 from training.bidder_game import BiddingAndCards, uses_model
 from training.bidder_objective import bidding_utility
 from training.train import update_policy
@@ -34,7 +33,7 @@ from whist_ai.resources import _gpu_status
 from whist_ai.simulator import GameController
 
 ROOT = Path(__file__).resolve().parents[1]
-ROLE = "numeric_bidder_imitation_finetune_v1"
+ROLE = "numeric_bidder_league_v2"
 SOURCE_FILES = ("training/finetune_bidder.py", "training/bidder_game.py", "training/bidder_candidates.py",
                 "training/bidder_objective.py", "training/train.py",
                 "whist_ai/engine.py", "whist_ai/model.py", "whist_ai/policies.py",
@@ -42,7 +41,8 @@ SOURCE_FILES = ("training/finetune_bidder.py", "training/bidder_game.py", "train
 FIELDS = ("episode", "deal_seed", "dealer", "actor", "hcp", "first_bid", "p_pass", "contract",
           "actor_role", "declarer", "solo", "success", "standard_reward", "training_reward",
           "card_assigned", "card_actual", "model_card_decisions", "bid_policy", "trump_policy",
-          "partner_policy", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds")
+          "partner_policy", "bids", "auction_lineup", "declarer_tricks", "learner_wins",
+          "loss", "ram_percent", "gpu_c", "vram_percent", "seconds")
 
 
 def sha(path):
@@ -88,15 +88,16 @@ class TrainingProbe:
         self.p_pass = None
 
     def choose_bid(self, observation, legal):
-        if self.first is None:
+        if self.first is None and isinstance(self.auction, LearnedPolicy):
             indexes = {"pass": 0, **{b: i+1 for i, b in enumerate(BID_ORDER)}}
             with torch.no_grad():
                 logits, _ = self.auction.network(torch.as_tensor(encode_observation(observation)), "bidding")
                 mask = torch.full_like(logits, float("-inf")); mask[[indexes[a] for a in legal]] = 0
                 self.p_pass = float(torch.softmax(logits + mask, dim=0)[0])
-            self.first = self.auction.choose_bid(observation, legal)
-            return self.first
-        return self.auction.choose_bid(observation, legal)
+        bid = self.auction.choose_bid(observation, legal)
+        if self.first is None:
+            self.first = bid
+        return bid
 
     def choose_trump(self, observation, legal):
         return self.declaration.choose_trump(observation, legal)
@@ -105,44 +106,65 @@ class TrainingProbe:
         return self.declaration.choose_partner(observation, legal)
 
 
-def initial_model(path):
-    data = torch.load(path, map_location="cpu", weights_only=False)
-    expected = (data.get("method") == "teacher-imitation-prototype-not-resumable" and
-                data.get("teacher") == "ConservativeNumericTactical" and data.get("hands") == 600 and
-                data.get("epochs") == 10 and data.get("seed") == 1450000000)
-    if not expected:
-        raise ValueError("unexpected imitation source; expected the documented 600-hand candidate")
-    model = PolicyNetwork()
-    model.load_state_dict(data["model"], strict=True)
-    return model
-
-
 def lock_declaration_heads(network):
     for phase in ("choose_trump", "choose_partner", "play"):
         network.heads[phase].requires_grad_(False)
 
 
-def game_episode(bidder, card, seed, index, paskrig_scale):
+def bidder_source(path):
+    network, data = load_training_checkpoint(path, device="cpu")
+    if data["policy_role"] not in ("bidder_v4_weight_init", ROLE):
+        raise ValueError(f"not a compatible bidder: {path}")
+    return network, data
+
+
+def frozen_card_player(path):
+    network, data = load_training_checkpoint(path, device="cpu")
+    if (data.get("policy_role") != "general_card_play" or
+            data.get("config", {}).get("scenario_group") != "numeric" or
+            data.get("migration", {}).get("source_episode", data.get("episode")) != 3046656):
+        raise ValueError("the compatible 3,046,656-episode numeric card player is required")
+    return LearnedPolicy(network.eval().requires_grad_(False), deterministic=True), data
+
+
+def game_episode(bidder, card, seed, index, paskrig_scale, opponents, learner_wins=None):
     dealer = (seed + index // 4) % 4
     actor = (seed + index) % 4
     game = WhistGame(seed=seed + index, dealer=dealer)
     points = sum(max(0, r - 8) for _, r in game.hands[actor])
-    selected = uses_model(seed, index)
+    if len(opponents) != 3:
+        raise ValueError("exactly three auction opponents are required")
     probe = TrainingProbe(bidder)
-    policies = [BiddingAndCards(probe if s == actor else PartnerAwareTactical(),
-                                card if s == actor and selected else TacticalPolicy(), "numeric") for s in range(4)]
+    lineup = list(opponents)
+    random.Random(seed ^ (index << 32)).shuffle(lineup)
+    lineup.insert(actor, ("learner", probe))
+    policies = [BiddingAndCards(auction if seat == actor else TrainingProbe(auction),
+                                TacticalPolicy(), "numeric")
+                for seat, (_, auction) in enumerate(lineup)]
     controller = GameController(game, policies)
     try:
         with torch.no_grad():
+            while game.phase == "bidding":
+                controller.step()
+            won = game.declarer == actor
+            # Training indexes the mix by wins, not all dealt hands.
+            slot = index if learner_wins is None else learner_wins
+            selected = won and uses_model(seed, slot)
+            if selected:
+                policies[actor].card_policy = card
             controller.run()
     finally:
         card.clear_transitions()
+        for _, opponent in opponents:
+            if isinstance(opponent, LearnedPolicy):
+                opponent.clear_transitions()
     numeric = isinstance(game.current_bid, int)
     team = {game.declarer, game.partner_player} - {None}
     tricks = sum(game.tricks_won[s] for s in team) if numeric else None
     standard = bidding_utility(game, actor, 1.0)
     training_reward = standard * paskrig_scale if game.current_bid == "paskrig" else standard
     used = selected and policies[actor].model_card_decisions > 0
+    bids = [str(d.action) for d in controller.decisions if d.player == actor and d.phase == "bidding"]
     return dict(episode=index + 1, deal_seed=seed + index, dealer=dealer, actor=actor, hcp=points,
                 first_bid=probe.first, p_pass=probe.p_pass, contract=game.current_bid,
                 actor_role=("individual" if not numeric else "declarer" if actor == game.declarer else
@@ -152,10 +174,13 @@ def game_episode(bidder, card, seed, index, paskrig_scale):
                 standard_reward=standard, training_reward=training_reward,
                 card_assigned="numeric_model" if selected else "tactical", card_actual="numeric_model" if used else "tactical",
                 model_card_decisions=policies[actor].model_card_decisions if selected else 0,
-                bid_policy="learned", trump_policy="partner_aware_tactical", partner_policy="partner_aware_tactical")
+                bid_policy="learned" if isinstance(bidder, LearnedPolicy) else "tactical",
+                trump_policy="partner_aware_tactical", partner_policy="partner_aware_tactical",
+                bids="|".join(bids), auction_lineup="|".join(name for name, _ in lineup),
+                declarer_tricks=tricks, learner_wins=None if learner_wins is None else learner_wins + int(won))
 
 
-def save_checkpoint(directory, network, optimizer, episode, config, reason):
+def save_checkpoint(directory, network, optimizer, episode, config, reason, league_state):
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     target = directory / f"episode_{episode:09d}_{reason}_{stamp}.pt"
@@ -163,7 +188,7 @@ def save_checkpoint(directory, network, optimizer, episode, config, reason):
                    config=config, policy_role=ROLE, observation_size=OBSERVATION_SIZE,
                    observation_version=OBSERVATION_VERSION, action_space_version=ACTION_SPACE_VERSION,
                    rules_version=RULES_VERSION, torch_rng=torch.get_rng_state(), python_rng=random.getstate(),
-                   numpy_rng=np.random.get_state(), reason=reason, saved_at=stamp)
+                   numpy_rng=np.random.get_state(), reason=reason, saved_at=stamp, league_state=league_state)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=directory, prefix=".snapshot-", suffix=".tmp", delete=False) as stream:
@@ -206,8 +231,11 @@ def plot_metrics(path, output):
 
 
 def train(args):
-    if (args.seed < 0 or args.episodes <= 0 or args.update_epochs <= 0 or args.lr <= 0 or
-            args.max_seconds <= 0 or not 0 < args.checkpoint_seconds <= 1700 or args.graph_seconds <= 0 or
+    positive = (args.lr, args.max_seconds, args.graph_seconds)
+    if (args.seed < 0 or args.episodes <= 0 or args.update_epochs <= 0 or
+            any(not math.isfinite(value) or value <= 0 for value in positive) or
+            not 0 < args.checkpoint_seconds <= 1700 or
+            args.freeze_every <= 0 or not args.opponent or len(args.opponent) > 4 or
             args.paskrig_scale not in (0.5, 1.0, 2.0) or not 0 < args.memory_limit <= 80 or
             not 0 < args.gpu_temperature_limit <= 80 or not 0 < args.gpu_memory_limit <= 90):
         raise ValueError("invalid training configuration")
@@ -217,32 +245,51 @@ def train(args):
         raise RuntimeError(f"resource guard before startup: {limit} RAM={ram} GPU={temp} VRAM={vram}")
     source = Path(args.init_from).resolve(strict=True)
     card_path = Path(args.card_checkpoint).resolve(strict=True)
-    card_network, card_data = load_training_checkpoint(card_path, device="cpu")
-    if (card_data.get("policy_role") != "general_card_play" or
-            card_data.get("config", {}).get("scenario_group") != "numeric" or card_data.get("episode") != 3046656):
-        raise ValueError("a compatible 3,046,656-episode numeric card player is required")
-    card_network.requires_grad_(False)
-    card = LearnedPolicy(card_network.eval(), deterministic=True)
+    card, card_data = frozen_card_player(card_path)
+    historical = []
+    opponent_sources = {}
+    for path in args.opponent:
+        path = Path(path).resolve(strict=True)
+        digest = sha(path)
+        name = f"history:{digest}"
+        if name in opponent_sources:
+            raise ValueError("duplicate historical opponent")
+        previous, data = bidder_source(path)
+        historical.append((name, LearnedPolicy(previous.eval().requires_grad_(False), deterministic=True)))
+        opponent_sources[name] = dict(path=str(path), sha256=digest, migration=data.get("migration"),
+                                      episode=data["episode"])
     config = dict(policy_role=ROLE, seed=args.seed, device="cpu", update_epochs=args.update_epochs,
                   learning_rate=args.lr, paskrig_scale=args.paskrig_scale, reward="pairwise_illustrative_v1",
-                  solo_multiplier=1.0, coverage="numeric", mixture="bidder_seat_70_30_blocks_v1",
-                  opponent="PartnerAwareTactical", declarer="PartnerAwareTactical", optimizer="Adam_reset",
+                  solo_multiplier=1.0, coverage="numeric", mixture="learner_wins_70_30_blocks_v2",
+                  opponent_sources=opponent_sources, opponent_order=list(opponent_sources),
+                  league="shuffled tactical + rotating historical + latest self",
+                  freeze_every=args.freeze_every, declarer="PartnerAwareTactical", optimizer="Adam",
+                  update="episode_ppo_fixed_rollout_advantage",
                   python_version=platform.python_version(), torch_version=str(torch.__version__), numpy_version=np.__version__,
                   init_source=str(source), init_sha256=sha(source), card_checkpoint=str(card_path),
-                  card_sha256=sha(card_path), code_sha256=code_hash(), trainable="body,bidding,value")
+                  card_sha256=sha(card_path), card_migration=card_data.get("migration"),
+                  code_sha256=code_hash(), trainable="body,bidding,value")
     torch.manual_seed(args.seed); random.seed(args.seed); np.random.seed(args.seed % (2**32))
-    network = initial_model(source)
+    network, init_data = bidder_source(source)
+    config["init_migration"] = init_data.get("migration")
     lock_declaration_heads(network)
+    frozen_self = LearnedPolicy(copy.deepcopy(network).eval().requires_grad_(False), deterministic=True)
     optimizer = torch.optim.Adam([p for p in network.parameters() if p.requires_grad], lr=args.lr)
-    episode = 0
+    episode = learner_wins = frozen_episode = 0
     if args.resume:
         resumed, data = load_training_checkpoint(args.resume, device="cpu")
         if data.get("policy_role") != ROLE or data.get("config") != config:
             raise ValueError("incompatible resume configuration or source hashes")
-        if any(k not in data for k in ("optimizer", "torch_rng", "python_rng", "numpy_rng")):
+        if any(k not in data for k in ("optimizer", "torch_rng", "python_rng", "numpy_rng", "league_state")):
             raise ValueError("incomplete resume checkpoint")
         network.load_state_dict(resumed.state_dict()); optimizer.load_state_dict(data["optimizer"])
         episode = int(data["episode"])
+        state = data["league_state"]
+        learner_wins = state["learner_wins"]
+        frozen_episode = state["frozen_episode"]
+        if not (0 <= learner_wins <= episode and frozen_episode == episode // args.freeze_every * args.freeze_every):
+            raise ValueError("inconsistent league resume state")
+        frozen_self.network.load_state_dict(state["frozen_model"], strict=True)
         torch.set_rng_state(data["torch_rng"].cpu()); random.setstate(data["python_rng"]); np.random.set_state(data["numpy_rng"])
     ram, temp, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
     if limit:
@@ -260,6 +307,12 @@ def train(args):
     stopped = False
     safe = True
     reason = "complete"
+    tactical = ("tactical:conservative", ConservativeNumericTactical())
+
+    def snapshot(reason):
+        state = dict(learner_wins=learner_wins, frozen_episode=frozen_episode,
+                     frozen_model=frozen_self.network.state_dict())
+        save_checkpoint(checkpoints, network, optimizer, episode, config, reason, state)
 
     def request_stop(signum, frame):
         nonlocal stopped
@@ -270,7 +323,7 @@ def train(args):
     try:
         with metrics.open("x", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=FIELDS); writer.writeheader(); file.flush()
-            save_checkpoint(checkpoints, network, optimizer, episode, config, "start")
+            snapshot("start")
             while episode < start_episode + args.episodes:
                 now = time.monotonic()
                 if stopped or (args.run_dir / "STOP").exists():
@@ -281,14 +334,25 @@ def train(args):
                 if limit:
                     reason = "resource"; print(f"Stopping safely: {limit} RAM={ram} GPU={temp} VRAM={vram}", flush=True); break
                 safe = False
-                row = game_episode(bidder, card, args.seed, episode, args.paskrig_scale)
-                loss = update_policy(bidder, optimizer, row["training_reward"], args.update_epochs)
+                opponents = (tactical, historical[episode % len(historical)],
+                             (f"self:{frozen_episode}", frozen_self))
+                row = game_episode(bidder, card, args.seed, episode, args.paskrig_scale, opponents, learner_wins)
+                loss = update_policy(bidder, optimizer, row["training_reward"], args.update_epochs,
+                                     fixed_advantage=True)
                 episode += 1
+                learner_wins = row["learner_wins"]
+                if episode % args.freeze_every == 0:
+                    frozen_self.network.load_state_dict(network.state_dict())
+                    frozen_episode = episode
                 row.update(loss=loss, ram_percent=ram, gpu_c=temp, vram_percent=vram, seconds=round(time.monotonic()-start, 3))
                 writer.writerow(row); file.flush(); safe = True
                 now = time.monotonic()
                 if episode % 50000 == 0 or now - last_save >= args.checkpoint_seconds:
-                    save_checkpoint(checkpoints, network, optimizer, episode, config, "periodic"); last_save = time.monotonic()
+                    snapshot("periodic")
+                    last_save = time.monotonic()
+                elif episode == frozen_episode:
+                    snapshot("league")
+                    last_save = time.monotonic()
                 if now - last_graph >= args.graph_seconds:
                     if plotting_headroom(args):
                         plot_metrics(metrics, graph)
@@ -302,7 +366,7 @@ def train(args):
     finally:
         signal.signal(signal.SIGINT, old_handler)
         if safe:
-            save_checkpoint(checkpoints, network, optimizer, episode, config, "final_" + reason)
+            snapshot("final_" + reason)
         else:
             print("Interrupted during game/update; resume from an earlier checkpoint.", flush=True)
         if episode > start_episode:
@@ -320,6 +384,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--init-from", type=Path, required=True)
     p.add_argument("--card-checkpoint", type=Path, required=True)
+    p.add_argument("--opponent", type=Path, action="append", required=True,
+                   help="fixed historical bidder; repeat for up to four versions")
+    p.add_argument("--freeze-every", type=int, default=5000)
     p.add_argument("--run-dir", type=Path, required=True)
     p.add_argument("--resume", type=Path)
     p.add_argument("--seed", type=int, required=True)

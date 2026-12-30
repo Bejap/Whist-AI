@@ -12,6 +12,8 @@ Opfølgningen om paskollaps og makkerkort er dokumenteret i
 Seneste status for videre-træning og de korte sikkerhedstests er i
 [14-bidder-finetune-status-da.md](14-bidder-finetune-status-da.md); den
 erstatter ældre forslag til et længere meldeforløb.
+Den gamle kommandos gyldighed og status for den nye liga fremgår af
+[15-bidder-league-da.md](15-bidder-league-da.md).
 
 This directory defines the new build in phases. The old training branch remains available as a historical baseline; this branch starts with design and verification before expensive training.
 

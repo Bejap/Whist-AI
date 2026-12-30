@@ -50,7 +50,11 @@ class EngineTests(unittest.TestCase):
         game.bid(bidder, 7)
         for _ in range(3):
             game.pass_bid(game.current_player)
-        game.choose_trump(bidder, 0)
+        self.assertEqual(game.phase, "choose_partner")
+        self.assertIsNone(game.trump_suit)
+        self.assertEqual(game.legal_partner_suits(bidder), (0, 1, 2, 3))
+        with self.assertRaises(GameStateError):
+            game.choose_trump(bidder, 1)
         game.choose_partner_suit(bidder, 1)
         leader = game.current_player
         lead = game.legal_cards(leader)[0]
@@ -63,6 +67,14 @@ class EngineTests(unittest.TestCase):
             with self.assertRaises(GameStateError):
                 off_suit = next(card for card in game.hands[next_player] if card[0] != lead[0])
                 game.play_card(next_player, off_suit)
+
+    def test_fixed_seven_rejects_trump_without_mutating_auction(self):
+        game = WhistGame(seed=61)
+        with self.assertRaisesRegex(GameStateError, "without trump"):
+            game.start_fixed_contract(7, declarer=0, trump_suit=2, partner_suit=1)
+        self.assertIsNone(game.current_bid)
+        self.assertIsNone(game.declarer)
+        self.assertIn(7, game.legal_bids())
 
     def test_nolo_ends_after_forbidden_trick(self):
         game = WhistGame(seed=5)

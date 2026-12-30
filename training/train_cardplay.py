@@ -92,7 +92,7 @@ def train(
             game.start_fixed_contract(
                 contract,
                 declarer=declarer,
-                trump_suit=None if not isinstance(contract, int) else trump_suit,
+                trump_suit=None if not isinstance(contract, int) or contract == 7 else trump_suit,
                 partner_suit=None if not isinstance(contract, int) else partner_suit,
             )
             opponents = [

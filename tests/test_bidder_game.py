@@ -81,11 +81,13 @@ class BidderGameTests(unittest.TestCase):
                     replacement = next(c for c in game.hands[declarer] if c not in wanted)
                     game.hands[owner].remove(card); game.hands[owner].append(replacement)
                     game.hands[declarer].remove(replacement); game.hands[declarer].append(card)
-            game.phase = "choose_trump"; game.current_player = declarer
-            game.declarer = declarer; game.current_bid = 10
-            game.choose_trump(declarer, 0)
+            game.current_player = declarer
+            game.bid(declarer, 7)
+            for _ in range(3):
+                game.pass_bid(game.current_player)
             self.assertIn(1, game.legal_partner_suits(declarer))
             game.choose_partner_suit(declarer, 1)
+            self.assertIsNone(game.trump_suit)
             self.assertEqual(game.partner_card, (1, 11 if all_aces else 12))
             self.assertEqual(game.partner_player, declarer)
 

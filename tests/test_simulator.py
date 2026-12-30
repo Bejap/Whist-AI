@@ -95,7 +95,7 @@ class SimulatorTests(unittest.TestCase):
                 game.hands[owner].remove(ace)
                 game.hands[0].append(ace)
                 game.hands[owner].append(replacement)
-        game.start_fixed_contract(7, declarer=0, trump_suit=0, partner_suit=1)
+        game.start_fixed_contract(7, declarer=0, partner_suit=1)
         self.assertEqual(game.partner_card, (1, 11))
         controller = GameController(game, [RulePolicy()] * 4)
         self.assertFalse(controller.observation(0)["partner_revealed"])
