@@ -12,17 +12,13 @@ from pathlib import Path
 import torch
 
 from whist_ai.engine import WhistGame
-from whist_ai.model import (
-    LearnedPolicy,
-    PolicyNetwork,
-    load_training_checkpoint,
-    save_checkpoint,
-)
+from whist_ai.model import save_checkpoint
 from whist_ai.policies import RulePolicy
 from whist_ai.resources import wait_for_gpu, wait_for_memory
 from whist_ai.simulator import GameController
 
-from training.train import update_policy
+from training.general_scenarios import scenario_outcome
+from training.train import legacy_setup, update_policy
 
 
 CONTRACTS = (7, 8, 9, 10, 11, 12, 13, "sol", "ren sol", "bordlaegger", "paskrig")
@@ -46,36 +42,16 @@ def train(
     gpu_temperature_resume: float,
     gpu_memory_limit: float,
     metrics_path: Path,
+    resume: Path | None = None,
 ) -> None:
-    torch.manual_seed(seed)
-    checkpoint_data = None
-    if checkpoint.exists():
-        network, checkpoint_data = load_training_checkpoint(checkpoint, device=device)
-        if checkpoint_data.get("policy_role") not in {"card_play", "shared_full_game"}:
-            raise ValueError("checkpoint is not compatible with card-play training")
-        print(f"resuming={checkpoint}")
-    else:
-        network = PolicyNetwork().to(device)
-    policy = LearnedPolicy(network, device=device)
-    optimizer = torch.optim.Adam(network.parameters(), lr=3e-4)
-    start_episode = 0
-    if checkpoint_data is not None:
-        start_episode = int(checkpoint_data.get("episode", 0))
-        if "optimizer" in checkpoint_data:
-            optimizer.load_state_dict(checkpoint_data["optimizer"])
-
+    policy, optimizer, start_episode, config = legacy_setup(
+        checkpoint, (metrics_path,), resume, "card_play", seed, device, update_epochs)
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    exists = metrics_path.exists()
-    with metrics_path.open("a", newline="", encoding="utf-8") as metrics_file:
+    with metrics_path.open("x", newline="", encoding="utf-8") as metrics_file:
         writer = csv.writer(metrics_file)
-        if not exists:
-            writer.writerow(
-                (
-                    "episode", "seed", "contract", "learner_seat", "learner_role",
-                    "hand_strength", "reward", "tricks", "team_tricks", "success",
-                    "decisions", "loss",
-                )
-            )
+        writer.writerow(("episode", "seed", "contract", "learner_seat", "learner_role",
+                         "hand_strength", "reward", "tricks", "team_tricks", "success",
+                         "decisions", "loss"))
         for episode in range(start_episode + 1, start_episode + episodes + 1):
             wait_for_memory(memory_limit, memory_resume)
             if device.startswith("cuda"):
@@ -104,28 +80,26 @@ def train(
             rewards = controller.run()
             reward = float(rewards[learner_seat])
             loss = update_policy(policy, optimizer, reward, update_epochs)
-            role = "declarer" if learner_seat == declarer else (
-                "partner" if learner_seat == game.partner_player else "defender"
-            )
+            role = ("individual" if contract == "paskrig" else
+                    "declarer" if learner_seat == game.declarer else
+                    "partner" if learner_seat == game.partner_player else "defender")
             tricks = game.tricks_won[learner_seat]
-            team_tricks = (
-                game.tricks_won[declarer] + game.tricks_won[game.partner_player]
-                if game.partner_player is not None else tricks
-            )
+            success, team_tricks = scenario_outcome(game, learner_seat, role)
             writer.writerow(
                 (
                     episode, game_seed, contract, learner_seat, role,
                     learner_hand_strength,
-                    reward, tricks, team_tricks, int(reward >= 0),
+                    reward, tricks, team_tricks, success,
                     len(controller.decisions), loss,
                 )
             )
             metrics_file.flush()
             if episode == start_episode + 1 or episode % 100 == 0:
                 print(f"episode={episode} contract={contract} role={role} reward={reward:+.1f} loss={loss:.4f}", flush=True)
-            if episode % 1000 == 0:
-                save_checkpoint(network, checkpoint, optimizer, episode, policy_role="card_play")
-    save_checkpoint(network, checkpoint, optimizer, start_episode + episodes, policy_role="card_play")
+            if episode % 1000 == 0 and episode < start_episode + episodes:
+                periodic = checkpoint.with_name(f"{checkpoint.stem}_{episode}{checkpoint.suffix}")
+                save_checkpoint(policy.network, periodic, optimizer, episode, "card_play", config)
+    save_checkpoint(policy.network, checkpoint, optimizer, start_episode + episodes, "card_play", config)
     print(f"saved={checkpoint} metrics={metrics_path}")
 
 
@@ -134,6 +108,7 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=100_000)
     parser.add_argument("--seed", type=int, default=50_000)
     parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/cardplay_policy.pt"))
+    parser.add_argument("--resume", type=Path)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--update-epochs", type=int, default=4)
     parser.add_argument("--memory-limit", type=float, default=80.0)
@@ -148,7 +123,7 @@ def main() -> None:
     train(
         args.episodes, args.seed, args.checkpoint, args.device, args.update_epochs,
         args.memory_limit, args.memory_resume, args.gpu_temperature_limit,
-        args.gpu_temperature_resume, args.gpu_memory_limit, args.metrics,
+        args.gpu_temperature_resume, args.gpu_memory_limit, args.metrics, args.resume,
     )
 
 

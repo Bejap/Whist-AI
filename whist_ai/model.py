@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import tempfile
 from typing import Any, Sequence
 
 import numpy as np
@@ -164,24 +166,29 @@ def save_checkpoint(
     optimizer: torch.optim.Optimizer | None = None,
     episode: int = 0,
     policy_role: str = "shared_full_game",
+    config: dict[str, Any] | None = None,
 ) -> None:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "model": network.state_dict(),
-            "observation_size": OBSERVATION_SIZE,
-            "observation_version": OBSERVATION_VERSION,
-            "action_space_version": ACTION_SPACE_VERSION,
-            "rules_version": RULES_VERSION,
-            "policy_role": policy_role,
-            "episode": episode,
-        },
-        path,
-    )
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(model=network.state_dict(), observation_size=OBSERVATION_SIZE,
+                   observation_version=OBSERVATION_VERSION, action_space_version=ACTION_SPACE_VERSION,
+                   rules_version=RULES_VERSION, policy_role=policy_role, episode=episode,
+                   config=config or {}, torch_rng=torch.get_rng_state())
     if optimizer is not None:
-        checkpoint = torch.load(path, map_location="cpu")
-        checkpoint["optimizer"] = optimizer.state_dict()
-        torch.save(checkpoint, path)
+        payload["optimizer"] = optimizer.state_dict()
+    if next(network.parameters()).is_cuda:
+        payload["cuda_rng"] = torch.cuda.get_rng_state_all()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            torch.save(payload, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def load_training_checkpoint(

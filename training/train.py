@@ -38,9 +38,11 @@ def update_policy(policy: LearnedPolicy, optimizer: torch.optim.Optimizer, rewar
             value_loss = 0.5 * (value - target).pow(2)
             loss = loss + policy_loss + value_loss
         loss = loss / len(policy.transitions)
+        if not torch.isfinite(loss):
+            raise ValueError("non-finite policy loss")
         optimizer.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(policy.network.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(policy.network.parameters(), 1.0, error_if_nonfinite=True)
         optimizer.step()
         losses.append(float(loss.detach().cpu()))
     policy.clear_transitions()
@@ -78,6 +80,31 @@ def update_cardplay_vectorized(policy: LearnedPolicy, optimizer: torch.optim.Opt
     return sum(losses) / len(losses)
 
 
+def legacy_setup(checkpoint, outputs, resume, role, seed, device, update_epochs):
+    """Separate immutable inputs from new legacy diagnostics and checkpoints."""
+    paths = [Path(p).resolve() for p in (checkpoint, *outputs)]
+    if len(set(paths)) != len(paths) or any(p.exists() for p in paths):
+        raise FileExistsError("choose distinct new outputs; use --resume for a checkpoint input")
+    config = dict(seed=seed, device=device, update_epochs=update_epochs,
+                  bordlaegger_reveal="after_opening_lead")
+    torch.manual_seed(seed)
+    if resume:
+        network, data = load_training_checkpoint(resume, device=device)
+        if data.get("policy_role") != role or data.get("config") != config:
+            raise ValueError("incompatible legacy checkpoint role or training configuration")
+    else:
+        network = PolicyNetwork().to(device)
+    optimizer = torch.optim.Adam(network.parameters(), lr=3e-4)
+    start = 0
+    if resume:
+        optimizer.load_state_dict(data["optimizer"])
+        torch.set_rng_state(data["torch_rng"].cpu())
+        if device.startswith("cuda"):
+            torch.cuda.set_rng_state_all([state.cpu() for state in data["cuda_rng"]])
+        start = int(data["episode"])
+    return LearnedPolicy(network, device=device), optimizer, start, config
+
+
 def train(
     episodes: int,
     seed: int,
@@ -92,33 +119,20 @@ def train(
     metrics_path: Path,
     decisions_path: Path,
     plot_every: int,
+    resume: Path | None = None,
 ) -> None:
-    torch.manual_seed(seed)
-    checkpoint_data = None
-    if checkpoint.exists():
-        network, checkpoint_data = load_training_checkpoint(checkpoint, device=device)
-        print(f"resuming={checkpoint}")
-    else:
-        network = PolicyNetwork().to(device)
-    policy = LearnedPolicy(network, device=device)
-    optimizer = torch.optim.Adam(network.parameters(), lr=3e-4)
-    start_episode = 0
-    if checkpoint_data is not None:
-        start_episode = int(checkpoint_data.get("episode", 0))
-        if "optimizer" in checkpoint_data:
-            optimizer.load_state_dict(checkpoint_data["optimizer"])
+    graphs = metrics_path.parent / (metrics_path.stem + "_graphs")
+    policy, optimizer, start_episode, config = legacy_setup(
+        checkpoint, (metrics_path, decisions_path, graphs), resume, "shared_full_game", seed, device, update_epochs)
+    graphs.mkdir(parents=True, exist_ok=False)
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    metrics_exists = metrics_path.exists()
-    with metrics_path.open("a", newline="", encoding="utf-8") as metrics_file:
+    with metrics_path.open("x", newline="", encoding="utf-8") as metrics_file:
         metrics = csv.writer(metrics_file)
-        if not metrics_exists:
-            metrics.writerow(("episode", "reward", "loss", "positive", "nonnegative"))
+        metrics.writerow(("episode", "reward", "loss", "positive", "nonnegative"))
     decisions_path.parent.mkdir(parents=True, exist_ok=True)
-    decisions_exists = decisions_path.exists()
-    with decisions_path.open("a", newline="", encoding="utf-8") as decisions_file:
+    with decisions_path.open("x", newline="", encoding="utf-8") as decisions_file:
         decisions = csv.writer(decisions_file)
-        if not decisions_exists:
-            decisions.writerow(("episode", "dealer", "contract", "declarer", "bid_history"))
+        decisions.writerow(("episode", "dealer", "contract", "declarer", "bid_history"))
     for episode in range(start_episode + 1, start_episode + episodes + 1):
         wait_for_memory(memory_limit, memory_resume)
         if device.startswith("cuda"):
@@ -148,16 +162,17 @@ def train(
             )
         if episode == 1 or episode % 100 == 0:
             print(f"episode={episode} reward={reward:+.1f} loss={loss:.4f}", flush=True)
-        if episode % 1000 == 0:
-            save_checkpoint(network, checkpoint, optimizer=optimizer, episode=episode)
+        if episode % 1000 == 0 and episode < start_episode + episodes:
+            periodic = checkpoint.with_name(f"{checkpoint.stem}_{episode}{checkpoint.suffix}")
+            save_checkpoint(policy.network, periodic, optimizer, episode, config=config)
         if episode % plot_every == 0:
             from training.plot_metrics import plot_bidding, plot_progress, plot_rewards
 
-            plot_progress(metrics_path, Path("graphs/training_progress.png"), 100)
-            plot_rewards(Path("graphs/reward_structure.png"))
-            plot_bidding(decisions_path, Path("graphs/bidding_progress.png"), 100)
-            print("updated=graphs/training_progress.png, graphs/bidding_progress.png", flush=True)
-    save_checkpoint(network, checkpoint, optimizer=optimizer, episode=start_episode + episodes)
+            plot_progress(metrics_path, graphs / "training_progress.png", 100)
+            plot_rewards(graphs / "reward_structure.png")
+            plot_bidding(decisions_path, graphs / "bidding_progress.png", 100)
+            print(f"updated={graphs}", flush=True)
+    save_checkpoint(policy.network, checkpoint, optimizer, start_episode + episodes, config=config)
     print(f"saved={checkpoint} metrics={metrics_path} decisions={decisions_path}")
 
 
@@ -166,6 +181,7 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=10_000)
     parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/whist_policy.pt"))
+    parser.add_argument("--resume", type=Path)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--update-epochs", type=int, default=4)
     parser.add_argument("--memory-limit", type=float, default=80.0)
@@ -193,6 +209,7 @@ def main() -> None:
         args.metrics,
         args.decisions,
         args.plot_every,
+        args.resume,
     )
 
 
