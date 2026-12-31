@@ -1,10 +1,10 @@
 ﻿# Meldeliga, regler v4
 
-**Status: auktionsreglen er afklaret; kun ressourcegrænsen spærrer for prøven.**
-Brugeren har bekræftet, at ingen er tvunget til at melde 7. En vundet
-7-kontrakt spilles altid uden trumf, og fire pas giver stadig paskrig.
-Kort træning og holdout med de rigtige checkpoints mangler. Test med
-syntetiske vægte er ikke en styrkeprøve.
+**Status: klar til en afgrænset længere forsøgsrunde.** Brugeren har
+bekræftet, at ingen er tvunget til at melde 7. En vundet 7-kontrakt
+spilles altid uden trumf, og fire pas giver stadig paskrig. Funktion,
+stop, genoptagelse og holdout er prøvet med de rigtige checkpoints;
+resultaterne dokumenterer endnu ingen forbedret spillestyrke.
 
 ## Kilder og bevarelse
 
@@ -104,10 +104,49 @@ ressourcemargin (erstat `RUNMAPPE` med den konkrete mappe):
 .\.venv-cuda\Scripts\python.exe -c "from training.finetune_bidder import plot_metrics; plot_metrics(r'RUNMAPPE\metrics.csv', r'RUNMAPPE\graphs\bidding.png')"
 ```
 
-Holdout skal bruge samme usete givninger for alle kandidater, mod en fast
-taktisk melder og mindst én tidligere vægtversion. Der logges første valg
-og alle meldevalg, succes, gennemsnitsreward, rolle, kortspiller og
-modstanderpanel. Kontrakt- eller sologrupper med under 100 spil markeres
-som små stikprøver. Før en lang kørsel skal RAM være under 80 %,
-og en kort rigtig prøve med filbaseret stop, genoptagelse og holdout
-gennemføres. Grafgenerering kræver ekstra margin (under 75 % RAM).
+Grafgenerering kræver ekstra margin (under 75 % RAM ved et RAM-loft
+på 80 %). Ved manglende margin udskydes grafen, mens rækker fortsat
+skrives til CSV, så længe træneren er under ressourcegrænserne.
+
+## Kort prøve og holdout
+
+128 spil med seed `2073100000` blev gennemført fra imitationsvægtene.
+Der var 19 førstevalg af 7 og 21 vundne auktioner, hvor modellen spillede
+kortene i 6 (30 %-tildelingen bruger blokke på ti vundne auktioner).
+Den ubrudte prøve og en prøve afbrudt med STOP efter spil 64 og genoptaget
+til 128 gav identiske vægte, optimizer, RNG, ligatilstand, meldevalg og
+reward ved samme spilnummer; kildefilernes hash var uændrede. Prøvens
+højeste loggede RAM-forbrug var 73,0 %. I en separat 56-spilsprøve blev
+grafen observeret under kørsel efter 16, 32 og 46 spil, og tidsstyrede
+checkpoints blev verificeret særskilt fra ligaversionerne.
+
+Resultaterne er gemt under `E:\Whist-Bidder-League-20261231-01` i
+`smoke`, `smoke-stop`, `smoke-resumed`, `smoke-live` og
+`holdout-2073200000`. Holdout-mappen rummer panel- og kildeoplysninger i
+`manifest.json`, alle meldevalg i `metrics.csv`, kontrakt- og rolleopdelinger
+i `summary.csv`, parrede forskelle i `paired.csv` og `graphs/comparison.png`.
+Samme 192 hidtil usete givninger bruges for alle kandidater og paneler.
+De tre paneler er derfor ikke 576 uafhængige observationer.
+
+| Modstanderpanel | Førstevalg: pas / 7 / 8 / 9 / 10 / 11 / 12 / 13 | Egne kontrakter vundet | Prøvens gns. reward | Imitation | Fast taktisk |
+|---|---:|---:|---:|---:|---:|
+| Fast taktisk | 143 / 31 / 15 / 3 / 0 / 0 / 0 / 0 | 32/45 | −0,698 | −0,771 | −0,766 |
+| Historisk 27.193 | 161 / 18 / 10 / 2 / 1 / 0 / 0 / 0 | 9/12 | +3,708 | +3,651 | +3,927 |
+| Historisk 50.030 | 159 / 19 / 11 / 2 / 1 / 0 / 0 / 0 | 10/15 | +3,000 | +2,943 | +3,146 |
+
+Prøven og imitation er tæt på den taktiske reference; de parrede
+95 %-intervaller for prøven mod denne inkluderer nul på alle tre paneler.
+De to historiske kandidater klarede sig dårligere som melder på alle paneler.
+Mod den taktiske modstander valgte de f.eks. 9 som første melding 54 og
+55 gange, mod prøvens 3, og fik −4,125 og −4,026 i gennemsnitlig reward.
+Imitationsvægtene er derfor det foretrukne konservative udgangspunkt;
+128 træningsspil underbygger ikke et skift fra imitation til prøvens vægte.
+
+Prøven passede i 74,5–83,9 % af sine førstevalg: intet altid-pas-kollaps,
+men høje meldinger og alenespil er næsten uprøvede. Egne 7-kontrakter
+lykkedes 18/27, 3/3 og 3/5 på de tre paneler. Der var kun ét eget
+alenespil, som tabte. Mod taktisk modstand endte 29/192 i paskrig
+(−0,345 i snit i de 29); at gange paskrigens reward med 0,5, 1 og 2
+gav samlet henholdsvis −0,672, −0,698 og −0,750. Mod de historiske
+paneler forekom ingen paskrig. Det er for lidt til at kalibrere en ny
+paskrigsskala; fortsæt med ×1 og mål igen efter en afgrænset træning.
