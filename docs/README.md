@@ -1,5 +1,9 @@
 # Whist AI redesign
 
+**Start her:** [Agentoverblik](AGENTOVERBLIK.md) samler det aktuelle projekt,
+bekræftede og åbne regler, modeller, checkpoints, drift og kendte afvigelser.
+De nummererede noter nedenfor bevarer plan og historik.
+
 **Ny beslutning:** Brugerens plan for tre modeller og de nye mål er beskrevet i
 [11-three-model-plan-da.md](11-three-model-plan-da.md). Den erstatter de ældre
 afsnit nedenfor, hvor de foreslår én fælles kortspiller.
