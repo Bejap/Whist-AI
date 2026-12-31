@@ -2,6 +2,7 @@
 import argparse
 import csv
 import hashlib
+import statistics
 from collections import defaultdict
 from pathlib import Path
 
@@ -12,28 +13,42 @@ import psutil
 import torch
 
 from training.holdout import check_holdout, deal_ranges
-from training.general_scenarios import SEEDS_PER_SCENARIO, make_general_scenario, numeric_team_objective, scenario_outcome
+from training.general_scenarios import SEEDS_PER_SCENARIO, make_general_scenario, numeric_team_objective, scenario_outcome, scenarios_for
 from whist_ai.model import OBSERVATION_VERSION, RULES_VERSION, LearnedPolicy, load_training_checkpoint
 from whist_ai.policies import ContractFamilyRouter, NoloDeclarerRouter, RulePolicy, TacticalPolicy
 from whist_ai.resources import _gpu_status
 from whist_ai.simulator import GameController
 
 
-def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rule", challenger="checkpoint", table_opponents="rule", nolo_specialist=None, nolo_family_specialist=None):
+def check_resources():
+    temperature, vram = _gpu_status()
+    ram = psutil.virtual_memory().percent
+    if ram >= 80 or temperature >= 80 or vram >= 90:
+        raise RuntimeError(f"resource limit: RAM={ram:.1f}%, GPU={temperature:.1f}C, VRAM={vram:.1f}%")
+
+
+def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rule", challenger="checkpoint", table_opponents="rule", nolo_specialist=None, nolo_family_specialist=None, *, scenario_group="all"):
     torch.set_num_threads(1)
     summary_path = metrics_path.with_name(metrics_path.stem + "_summary.csv")
-    if metrics_path.exists() or graph_path.exists() or summary_path.exists():
+    paired_path = metrics_path.with_name(metrics_path.stem + "_paired.csv")
+    outputs = (metrics_path, graph_path, summary_path, paired_path)
+    if len({path.resolve() for path in outputs}) != len(outputs) or any(path.exists() for path in outputs):
         raise FileExistsError("evaluation paths already exist")
+    scenarios = scenarios_for(scenario_group)
     if baseline not in ("rule", "tactical") or challenger not in ("checkpoint", "tactical") or table_opponents not in ("rule", "tactical"):
         raise ValueError("unknown baseline or challenger")
     ranges = []
     checkpoint_hash = special_hash = ""
+    check_resources()
     if challenger == "checkpoint":
         if checkpoint is None:
             raise ValueError("checkpoint is required for a learned challenger")
         network, checkpoint_data = load_training_checkpoint(checkpoint, device="cpu")
         if checkpoint_data.get("policy_role") not in ("declarer_card_play", "general_card_play"):
             raise ValueError("expected a card-play checkpoint")
+        trained_group = checkpoint_data.get("config", {}).get("scenario_group", "all")
+        if scenario_group != "all" and trained_group not in ("all", scenario_group):
+            raise ValueError("requested scenario group does not match the checkpoint's training family")
         ranges.extend(deal_ranges(checkpoint_data))
         checkpoint_hash = hashlib.sha256(Path(checkpoint).read_bytes()).hexdigest()
         network.eval()
@@ -56,7 +71,7 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
             raise ValueError("tactical challenger requires the rule baseline and no checkpoint")
         learned = None
     check_holdout(seed, episodes, ranges, stride=SEEDS_PER_SCENARIO)
-    fields = ["checkpoint_sha256", "specialist_sha256", "bordlaegger_reveal", "scenario_index", "deal_seed", "contract", "role", "learner_seat", "declarer", "policy", "policy_name", "table_opponents", "nolo_specialist", "reward", "success", "team_tricks", "own_team_tricks", "seven_trick_success", "team_tricks_reward", "decisions", "rules_version", "observation_version"]
+    fields = ["checkpoint_sha256", "specialist_sha256", "bordlaegger_reveal", "scenario_group", "scenario_index", "deal_seed", "contract", "role", "learner_seat", "declarer", "policy", "policy_name", "table_opponents", "nolo_specialist", "reward", "success", "contract_success", "team_tricks", "own_team_tricks", "seven_trick_success", "team_tricks_reward", "decisions", "rules_version", "observation_version"]
     groups = defaultdict(list)
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
     with metrics_path.open("x", newline="", encoding="utf-8") as file:
@@ -64,12 +79,9 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
         writer.writeheader()
         for index in range(episodes):
             if index % 16 == 0:
-                temperature, vram = _gpu_status()
-                ram = psutil.virtual_memory().percent
-                if ram >= 80 or temperature >= 80 or vram >= 90:
-                    raise RuntimeError(f"resource limit at scenario {index}: RAM={ram:.1f}%, GPU={temperature:.1f}C, VRAM={vram:.1f}%")
+                check_resources()
             for label in ("rule", "model"):
-                game, learner, role, deal_seed = make_general_scenario(index, seed)
+                game, learner, role, deal_seed = make_general_scenario(index, seed, scenarios=scenarios)
                 policies = [TacticalPolicy() if table_opponents == "tactical" else
                             RulePolicy(("conservative", "balanced", "aggressive")[seat % 3])
                             for seat in range(4)]
@@ -87,11 +99,14 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
                                                           if isinstance(game.current_bid, int) else (None, None, None))
                 row = dict(checkpoint_sha256=checkpoint_hash if label == "model" else "",
                            specialist_sha256=special_hash if label == "model" else "",
-                           bordlaegger_reveal="after_opening_lead", scenario_index=index, deal_seed=deal_seed, contract=game.current_bid,
+                           bordlaegger_reveal="after_opening_lead", scenario_group=scenario_group,
+                           scenario_index=index, deal_seed=deal_seed, contract=game.current_bid,
                            role=role, learner_seat=learner, declarer=game.declarer, policy=label,
                            policy_name=(baseline if label == "rule" else challenger), table_opponents=table_opponents,
                            nolo_specialist=str(nolo_specialist or nolo_family_specialist or "") if label == "model" else "",
-                           reward=reward, success=success, team_tricks=tricks, own_team_tricks=own_tricks,
+                           reward=reward, success=success,
+                           contract_success=None if role == "individual" else (1 - success if role == "defender" else success),
+                           team_tricks=tricks, own_team_tricks=own_tricks,
                            seven_trick_success=seven_success, team_tricks_reward=trick_reward, decisions=len(controller.decisions),
                            rules_version=RULES_VERSION, observation_version=OBSERVATION_VERSION)
                 writer.writerow(row)
@@ -110,6 +125,21 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
                                       mean_own_team_tricks=(sum(x["own_team_tricks"] for x in items) / len(items) if items[0]["own_team_tricks"] is not None else ""),
                                       seven_trick_success_rate=(sum(x["seven_trick_success"] for x in items) / len(items) if items[0]["seven_trick_success"] is not None else ""),
                                       low_sample=int(len(items) < 100)))
+    with paired_path.open("x", newline="", encoding="utf-8") as file:
+        paired = csv.writer(file)
+        paired.writerow(("contract", "role", "metric", "n", "model_minus_baseline", "ci95_low", "ci95_high"))
+        for contract, role in keys:
+            baseline_rows = groups[(contract, role, "rule")]
+            model_rows = groups[(contract, role, "model")]
+            for metric in ("reward", "success", "own_team_tricks"):
+                if model_rows[0][metric] is None:
+                    continue
+                deltas = [model[metric] - base[metric] for model, base in zip(model_rows, baseline_rows, strict=True)]
+                average = statistics.mean(deltas)
+                width = 1.96 * statistics.stdev(deltas) / len(deltas)**0.5 if len(deltas) > 1 else None
+                paired.writerow((contract, role, metric, len(deltas), average,
+                                 average - width if width is not None else "", average + width if width is not None else ""))
+    check_resources()
     graph_path.parent.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(3, 1, figsize=(max(12, len(keys) * .55), 10), sharex=True)
     for label, offset in (("rule", -.2), ("model", .2)):
@@ -130,15 +160,18 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
     axes[0].legend()
     fig.suptitle("Paired fixed-deal evaluation (* fewer than 100 examples)")
     fig.tight_layout()
-    fig.savefig(graph_path, dpi=120)
-    plt.close(fig)
+    try:
+        with graph_path.open("xb") as file:
+            fig.savefig(file, format=graph_path.suffix.lstrip(".") or "png", dpi=120)
+    finally:
+        plt.close(fig)
     for c, r in keys:
         pieces = []
         for label in ("rule", "model"):
             items = groups[(c, r, label)]
             pieces.append(f"{label}: reward={sum(x['reward'] for x in items)/len(items):+.2f}, success={sum(x['success'] for x in items)/len(items):.1%}")
         print(f"contract={c} role={r} n={len(groups[(c,r,'model')])} {'; '.join(pieces)}", flush=True)
-    print(f"metrics={metrics_path} summary={summary_path} graph={graph_path}", flush=True)
+    print(f"metrics={metrics_path} summary={summary_path} paired={paired_path} graph={graph_path}", flush=True)
 
 
 def main():
@@ -147,6 +180,7 @@ def main():
     parser.add_argument("--baseline", choices=("rule", "tactical"), default="rule")
     parser.add_argument("--challenger", choices=("checkpoint", "tactical"), default="checkpoint")
     parser.add_argument("--table-opponents", choices=("rule", "tactical"), default="rule")
+    parser.add_argument("--scenario-group", choices=("all", "numeric", "nolo"), default="all")
     parser.add_argument("--nolo-specialist", type=Path, help="optional nolo declarer specialist checkpoint")
     parser.add_argument("--nolo-family-specialist", type=Path, help="optional specialist for all nolo and paskrig roles")
     parser.add_argument("--episodes", type=int, required=True)
@@ -156,7 +190,8 @@ def main():
     args = parser.parse_args()
     if args.episodes <= 0:
         parser.error("episodes must be positive")
-    evaluate(args.checkpoint, args.episodes, args.seed, args.metrics, args.graph, args.baseline, args.challenger, args.table_opponents, args.nolo_specialist, args.nolo_family_specialist)
+    evaluate(args.checkpoint, args.episodes, args.seed, args.metrics, args.graph, args.baseline, args.challenger,
+             args.table_opponents, args.nolo_specialist, args.nolo_family_specialist, scenario_group=args.scenario_group)
 
 
 if __name__ == "__main__":

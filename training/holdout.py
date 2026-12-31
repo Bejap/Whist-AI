@@ -2,9 +2,12 @@
 
 from training.general_scenarios import SEEDS_PER_SCENARIO
 
-# The original imitation checkpoint was initialized from the 200-game pilot.
-# Legacy migrations only copied the teacher data, not this earlier lineage.
-LEGACY_BIDDER_RANGES = ((1200000000, 200), (1450000000, 600))
+# The imitation source inherited the 200-game pilot, which used the fixed
+# numeric card checkpoint. Keep this lineage even in an all-tactical test
+# where the card file is not loaded and old bidder files lack these ranges.
+LEGACY_BIDDER_RANGES = (
+    (1200000000, 200), (1450000000, 600), (230001, 3046656 * SEEDS_PER_SCENARIO),
+)
 
 
 def deal_ranges(data):
@@ -17,6 +20,9 @@ def deal_ranges(data):
         yield config["seed"] + offset, data["episode"] * stride
     for first, count in config.get("inherited_deal_ranges", ()):
         yield first, count
+    for source in (data.get("initialization"), config.get("initialization")):
+        if source:
+            yield from source.get("deal_ranges", ())
     migrations = [data.get("migration"), config.get("init_migration"), config.get("card_migration")]
     migrations.extend(source.get("migration") for source in config.get("opponent_sources", {}).values())
     for source in migrations:

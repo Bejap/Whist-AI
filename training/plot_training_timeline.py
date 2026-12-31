@@ -3,16 +3,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.ticker import FuncFormatter
 import psutil
 
 from whist_ai.resources import _gpu_status
@@ -24,6 +23,8 @@ ROLE_LABELS = {"declarer": "Melder", "partner": "Makker", "defender": "Forsvarer
 def format_episode(value, _position):
     if abs(value) < 1:
         return "0"
+    if abs(value) < 1000:
+        return f"{value:g}".replace(".", ",")
     number, unit = (value / 1_000_000, "mio.") if value >= 1_000_000 else (value / 1000, "tusind")
     return f"{number:g}".replace(".", ",") + " " + unit
 
@@ -51,8 +52,12 @@ class Timeline:
         success = float(row["success"])
         if success not in (0.0, 1.0):
             raise ValueError("success must be 0 or 1")
-        # Numeric defender success is the opposite of the declarer's contract.
-        actual_success = 1.0 - success if family == "numeric" and role == "defender" else success
+        # Numeric graphs show the declarer's contract even on defender rows.
+        actual_success = success
+        if family == "numeric":
+            recorded = row.get("contract_success")
+            actual_success = (float(recorded) if recorded not in ("", None)
+                              else 1.0 - success if role == "defender" else success)
         value = float(row["own_team_tricks"]) if family == "numeric" else float(row["reward"])
         key = ((episode - 1) // self.window, role, contract)
         group = self.groups[key]
@@ -79,6 +84,69 @@ class Timeline:
         return [(bucket, group[4], 100 * group[2] / group[0], group[0])
                 for (bucket, item_role, item_contract), group in sorted(self.groups.items())
                 if item_role == role and item_contract == contract]
+
+
+def _render_process(arguments, snapshot=None):
+    """Keep native plotting failures outside the optimizer process."""
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as source, tempfile.TemporaryFile() as log:
+        if snapshot is not None:
+            json.dump(snapshot, source)
+            source.seek(0)
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "training.plot_training_timeline", *arguments],
+            stdin=source, stdout=log, stderr=subprocess.STDOUT, timeout=45,
+            cwd=Path(__file__).resolve().parents[1],
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        if result.returncode:
+            log.seek(max(0, log.tell() - 1000))
+            details = log.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"plot process exited with {result.returncode}: {details}")
+
+
+def render_isolated(data, output_dir):
+    snapshot = dict(window=data.window, family=data.family, latest=data.latest,
+                    groups=list(data.groups.items()))
+    _render_process(["--snapshot-stdin", "--output-dir", str(Path(output_dir).resolve())], snapshot)
+
+
+def render_bidder_isolated(metrics, output):
+    output = Path(output).resolve()
+    _render_process(["--bidder-metrics", str(Path(metrics).resolve()), "--output-dir", str(output.parent),
+                     "--bidder-filename", output.name])
+
+
+def plot_bidder_timeline(path, output):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    blocks = defaultdict(lambda: [0, 0., 0., 0., 0])
+    with Path(path).open(newline="", encoding="utf-8") as file:
+        for row in csv.DictReader(file):
+            episode = int(row["episode"])
+            block = blocks[(episode - 1) // 1000]
+            block[0] += 1
+            block[1] += float(row["standard_reward"])
+            block[2] += float(row["training_reward"])
+            block[3] += float(row["p_pass"])
+            block[4] = max(block[4], episode)
+    if not blocks:
+        return
+    values = [blocks[key] for key in sorted(blocks)]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    for index, label in ((1, "standard"), (2, "træningsreward")):
+        axes[0].plot([v[4] for v in values], [v[index] / v[0] for v in values], marker=".", label=label)
+    axes[0].axhline(0, color="black", linewidth=0.8)
+    axes[0].legend()
+    axes[0].set_ylabel("Forsøgsreward")
+    axes[1].plot([v[4] for v in values], [v[3] / v[0] for v in values], marker=".")
+    axes[1].set_ylim(0, 1)
+    axes[1].set_ylabel("Gennemsnitlig P(pas)")
+    for ax in axes:
+        ax.set_xlabel("Episode (vinduer op til 1.000)")
+    fig.tight_layout()
+    _atomic_figure(fig, Path(output))
 
 
 class MetricsReader:
@@ -126,11 +194,15 @@ def read_snapshot(path, window=50000, check=None):
 
 
 def _atomic_figure(figure, destination):
+    import matplotlib.pyplot as plt
+
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=destination.parent, prefix=".graf-", suffix=".png")
     os.close(fd)
     try:
-        figure.savefig(temporary, dpi=130, bbox_inches="tight")
+        # Layout is already set on both figures; avoid a second native draw
+        # for bounding-box measurement on Windows.
+        figure.savefig(temporary, dpi=130)
         os.replace(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -138,6 +210,11 @@ def _atomic_figure(figure, destination):
 
 
 def plot_timeline(data, output_dir):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter
+
     if not data.groups:
         raise ValueError("no completed training rows")
     output_dir = Path(output_dir)
@@ -177,7 +254,7 @@ def plot_timeline(data, output_dir):
                 complete = points[:-1] if partial else points
                 label = {"bordlaegger": "Bordlægger", "ren sol": "Ren sol", "sol": "Sol", "paskrig": "Paskrig"}.get(contract, contract)
                 line, = ax.plot([p[1] for p in complete], [p[2] for p in complete], label=label,
-                                color=colors[contract], linewidth=1.5)
+                                color=colors[contract], linewidth=1.5, marker="o", markersize=3)
                 if partial:
                     ax.plot(points[-1][1], points[-1][2], marker="o", markersize=4,
                             color=line.get_color(), markerfacecolor="white",
@@ -207,8 +284,12 @@ def plot_timeline(data, output_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--metrics", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--metrics", type=Path)
+    source.add_argument("--snapshot-stdin", action="store_true", help=argparse.SUPPRESS)
+    source.add_argument("--bidder-metrics", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--bidder-filename", default="bidding.png", help=argparse.SUPPRESS)
     parser.add_argument("--window", type=int, default=50000)
     parser.add_argument("--watch-seconds", type=float, default=0, help="refresh while running; Ctrl+C stops the watcher")
     parser.add_argument("--stop-pid", type=int, help="stop after this process exits, after one final refresh")
@@ -224,6 +305,18 @@ def main():
         # Leave headroom for an independently running trainer.
         if ram >= 75 or temp >= 80 or vram >= 90:
             raise RuntimeError(f"Ressourcegrænse: RAM={ram:.1f}%, GPU={temp:.1f} C, VRAM={vram:.1f}%")
+    if args.bidder_metrics:
+        check()
+        plot_bidder_timeline(args.bidder_metrics, args.output_dir / args.bidder_filename)
+        return
+    if args.snapshot_stdin:
+        check()
+        snapshot = json.load(sys.stdin)
+        data = Timeline(snapshot["window"])
+        data.family, data.latest = snapshot["family"], snapshot["latest"]
+        data.groups.update((tuple(key), values) for key, values in snapshot["groups"])
+        plot_timeline(data, args.output_dir)
+        return
     if args.watch_seconds < 0:
         parser.error("watch interval cannot be negative")
     tracked = psutil.Process(args.stop_pid) if args.stop_pid else None

@@ -255,8 +255,15 @@ class GeneralScenariosTests(unittest.TestCase):
                 evaluate(checkpoint, len(SCENARIOS), 1000000000, metrics, graph)
             tactical_metrics, tactical_graph = path / "tactical.csv", path / "tactical.png"
             evaluate(checkpoint, len(SCENARIOS), 1000000000, tactical_metrics, tactical_graph,
-                     baseline="tactical", table_opponents="tactical")
+                     baseline="tactical", table_opponents="tactical", scenario_group="numeric")
             with tactical_metrics.open(encoding="utf-8", newline="") as file:
                 tactical_rows = list(csv.DictReader(file))
             self.assertTrue(all(row["table_opponents"] == "tactical" for row in tactical_rows))
             self.assertTrue(all(row["policy_name"] == "tactical" for row in tactical_rows if row["policy"] == "rule"))
+            self.assertEqual({row["contract"] for row in tactical_rows}, set(map(str, range(7, 14))))
+            self.assertTrue(all(int(row["contract_success"]) == 1 - int(row["success"])
+                                for row in tactical_rows if row["role"] == "defender"))
+            with (path / "tactical_paired.csv").open(newline="", encoding="utf-8") as file:
+                paired = list(csv.DictReader(file))
+            self.assertEqual(len(paired), 21 * 3)
+            self.assertTrue(any(row["n"] == "2" and row["ci95_low"] != "" for row in paired))

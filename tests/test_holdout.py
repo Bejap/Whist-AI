@@ -30,6 +30,13 @@ class HoldoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlaps"):
             check_holdout(1000, 2, [(1127, 1)], stride=64)
         check_holdout(1000, 2, [(1128, 1)], stride=64)
-        for seed in (1200000199, 1450000599):
+        for seed in (1200000199, 1450000599, 3276721, 195215984):
             with self.assertRaisesRegex(ValueError, "overlaps"):
                 check_holdout(seed, 1, LEGACY_BIDDER_RANGES)
+
+    def test_weight_only_card_transfers_keep_earlier_reservations(self):
+        data = {"episode": 0, "initialization": {"deal_ranges": [(500, 60)]},
+                "config": {"initialization": {"deal_ranges": [(900, 2)]}}}
+        for seed in (559, 901):
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                check_holdout(seed, 1, deal_ranges(data))

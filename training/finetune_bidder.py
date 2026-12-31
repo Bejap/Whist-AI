@@ -24,17 +24,22 @@ import torch
 from training.bidder_candidates import ConservativeNumericTactical, PartnerAwareTactical
 from training.bidder_game import BiddingAndCards, uses_model
 from training.bidder_objective import bidding_utility
+from training.bidder_resume import compatible_bidder_config
 from training.holdout import deal_ranges
+from training.plot_training_timeline import render_bidder_isolated
+from training.run_guard import exclusive_training
 from training.train import update_policy
 from whist_ai.engine import BID_ORDER, WhistGame
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE, OBSERVATION_VERSION,
                             RULES_VERSION, LearnedPolicy, PolicyNetwork, encode_observation, load_training_checkpoint)
 from whist_ai.policies import TacticalPolicy
-from whist_ai.resources import _gpu_status
+from whist_ai.resources import GPUStatusUnavailable, _gpu_status
 from whist_ai.simulator import GameController
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLE = "numeric_bidder_league_v2"
+CARD_MODES = ("mixed", "tactical")
+HISTORY_SCHEDULE = "balanced_per_seat_v1"
 SOURCE_FILES = ("training/finetune_bidder.py", "training/bidder_game.py", "training/bidder_candidates.py",
                 "training/bidder_objective.py", "training/train.py", "training/holdout.py", "training/general_scenarios.py",
                 "whist_ai/engine.py", "whist_ai/model.py", "whist_ai/policies.py",
@@ -43,7 +48,8 @@ FIELDS = ("episode", "deal_seed", "dealer", "actor", "hcp", "first_bid", "p_pass
           "actor_role", "declarer", "solo", "success", "standard_reward", "training_reward",
           "card_assigned", "card_actual", "model_card_decisions", "bid_policy", "trump_policy",
           "partner_policy", "bids", "auction_lineup", "declarer_tricks", "learner_wins",
-          "auction", "forced_first_pass", "trump", "called_card", "tricks_by_seat", "actor_success",
+          "auction", "forced_first_pass", "own_rebids", "trump", "called_card", "tricks_by_seat", "actor_success",
+          "card_mode",
           "loss", "ram_percent", "gpu_c", "vram_percent", "seconds")
 
 
@@ -69,18 +75,38 @@ def set_background_priority():
         psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
 
 
-def resource_status(memory_limit, gpu_temperature_limit, gpu_memory_limit):
+def resource_status(memory_limit, gpu_temperature_limit, gpu_memory_limit, *, gpu_status=None):
     ram = psutil.virtual_memory().percent
-    temp, vram = _gpu_status()
+    temp, vram = (gpu_status or _gpu_status)()
     reason = ("RAM limit" if ram >= memory_limit else "GPU temperature limit" if temp >= gpu_temperature_limit
               else "GPU memory limit" if vram >= gpu_memory_limit else None)
     return ram, temp, vram, reason
+
+
+def sampled_gpu_status():
+    sampled_at = -math.inf
+    sample = None
+
+    def read():
+        nonlocal sampled_at, sample
+        if time.monotonic() - sampled_at >= 1:
+            sample = _gpu_status()
+            sampled_at = time.monotonic()
+        return sample
+
+    return read
 
 
 def plotting_headroom(args):
     ram, temp, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
     return (limit is None and ram < args.memory_limit - 5 and
             temp < args.gpu_temperature_limit - 10 and vram < args.gpu_memory_limit - 5)
+
+
+def cooldown_ready(ram, temp, vram, args):
+    limits = (args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
+    return all(value < limit - min(margin, limit / 2)
+               for value, limit, margin in zip((ram, temp, vram), limits, (5, 10, 5), strict=True))
 
 
 class TrainingProbe:
@@ -133,6 +159,20 @@ def frozen_card_player(path):
     return LearnedPolicy(network.eval().requires_grad_(False), deterministic=True), data
 
 
+def historical_index(seed, episode, versions):
+    """Each learner seat meets every version once per 4 * versions games."""
+    block, visit = divmod(episode // 4, versions)
+    seat = (seed + episode) % 4
+    order = list(range(versions))
+    random.Random(f"history-v1:{seed}:{block}:{seat}").shuffle(order)
+    return order[visit]
+
+
+def validate_card_mode(mode, checkpoint):
+    if mode not in CARD_MODES or (mode == "mixed") != (checkpoint is not None):
+        raise ValueError("mixed requires --card-checkpoint; tactical must omit it")
+
+
 def game_episode(bidder, card, seed, index, paskrig_scale, opponents, learner_wins=None):
     dealer = (seed + index // 4) % 4
     actor = (seed + index) % 4
@@ -155,12 +195,13 @@ def game_episode(bidder, card, seed, index, paskrig_scale, opponents, learner_wi
             won = game.declarer == actor
             # Training indexes the mix by wins, not all dealt hands.
             slot = index if learner_wins is None else learner_wins
-            selected = won and uses_model(seed, slot)
+            selected = card is not None and won and uses_model(seed, slot)
             if selected:
                 policies[actor].card_policy = card
             controller.run()
     finally:
-        card.clear_transitions()
+        if card is not None:
+            card.clear_transitions()
         for _, opponent in opponents:
             if isinstance(opponent, LearnedPolicy):
                 opponent.clear_transitions()
@@ -181,9 +222,12 @@ def game_episode(bidder, card, seed, index, paskrig_scale, opponents, learner_wi
                 declarer=game.declarer, solo=int(numeric and game.declarer == game.partner_player),
                 success=int(tricks >= game.current_bid) if numeric else "", actor_success=int(actor_success),
                 auction="|".join(f"{d.player}:{d.action}" for d in auction),
-                forced_first_pass=int(probe.forced_first_pass), trump=game.trump_suit,
+                forced_first_pass=int(probe.forced_first_pass),
+                own_rebids=max(0, sum(d.player == actor and isinstance(d.action, int) for d in auction) - 1),
+                trump=game.trump_suit,
                 called_card=game.partner_card, tricks_by_seat="|".join(map(str, game.tricks_won)),
                 standard_reward=standard, training_reward=training_reward,
+                card_mode="mixed" if card is not None else "tactical",
                 card_assigned="numeric_model" if selected else "tactical", card_actual="numeric_model" if used else "tactical",
                 model_card_decisions=policies[actor].model_card_decisions if selected else 0,
                 bid_policy="learned" if isinstance(bidder, LearnedPolicy) else "tactical",
@@ -217,33 +261,10 @@ def save_checkpoint(directory, network, optimizer, episode, config, reason, leag
 
 
 def plot_metrics(path, output):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    blocks = {}
-    with Path(path).open(newline="", encoding="utf-8") as file:
-        for row in csv.DictReader(file):
-            episode = int(row["episode"])
-            key = (episode - 1) // 1000
-            v = blocks.setdefault(key, [0, 0., 0., 0., 0])
-            v[0] += 1; v[1] += float(row["standard_reward"]); v[2] += float(row["training_reward"])
-            v[3] += float(row["p_pass"]); v[4] = max(v[4], episode)
-    if not blocks:
-        return
-    vals = [blocks[k] for k in sorted(blocks)]
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-    for idx, label in ((1, "standard"), (2, "træningsreward")):
-        axes[0].plot([v[4] for v in vals], [v[idx]/v[0] for v in vals], marker=".", label=label)
-    axes[0].axhline(0, color="black", linewidth=.8); axes[0].legend(); axes[0].set_ylabel("Forsøgsreward")
-    axes[1].plot([v[4] for v in vals], [v[3]/v[0] for v in vals], marker=".")
-    axes[1].set_ylim(0, 1); axes[1].set_ylabel("Gennemsnitlig P(pas)")
-    for ax in axes: ax.set_xlabel("Episode (vinduer op til 1.000)")
-    fig.tight_layout(); output = Path(output); output.parent.mkdir(parents=True, exist_ok=True)
-    # Publish plot after a complete write.
-    temp = output.with_name(output.stem + ".tmp.png")
-    fig.savefig(temp, dpi=120); plt.close(fig); os.replace(temp, output)
+    render_bidder_isolated(path, output)
 
 
+@exclusive_training
 def train(args):
     positive = (args.lr, args.max_seconds, args.graph_seconds)
     if (args.seed < 0 or args.episodes <= 0 or args.update_epochs <= 0 or
@@ -253,14 +274,19 @@ def train(args):
             args.paskrig_scale not in (0.5, 1.0, 2.0) or not 0 < args.memory_limit <= 80 or
             not 0 < args.gpu_temperature_limit <= 80 or not 0 < args.gpu_memory_limit <= 90):
         raise ValueError("invalid training configuration")
+    validate_card_mode(args.card_mode, args.card_checkpoint)
     set_background_priority(); torch.set_num_threads(1)
     ram, temp, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
     if limit:
         raise RuntimeError(f"resource guard before startup: {limit} RAM={ram} GPU={temp} VRAM={vram}")
     source = Path(args.init_from).resolve(strict=True)
-    card_path = Path(args.card_checkpoint).resolve(strict=True)
-    card, card_data = frozen_card_player(card_path)
-    inherited = set(deal_ranges(card_data))
+    card = card_source = None
+    inherited = set()
+    if args.card_checkpoint is not None:
+        card_path = Path(args.card_checkpoint).resolve(strict=True)
+        card, card_data = frozen_card_player(card_path)
+        inherited.update(deal_ranges(card_data))
+        card_source = dict(path=str(card_path), sha256=sha(card_path), migration=card_data.get("migration"))
     historical = []
     opponent_sources = {}
     for path in args.opponent:
@@ -276,14 +302,18 @@ def train(args):
                                       episode=data["episode"])
     config = dict(policy_role=ROLE, seed=args.seed, device="cpu", update_epochs=args.update_epochs,
                   learning_rate=args.lr, paskrig_scale=args.paskrig_scale, reward="pairwise_illustrative_v1",
-                  solo_multiplier=1.0, coverage="numeric", mixture="learner_wins_70_30_blocks_v2",
+                  solo_multiplier=1.0, coverage="numeric", card_mode=args.card_mode,
+                  mixture="learner_wins_70_30_blocks_v2" if card is not None else "all_tactical",
                   opponent_sources=opponent_sources, opponent_order=list(opponent_sources),
-                  league="shuffled tactical + rotating historical + latest self",
+                  league="shuffled tactical + balanced historical + latest self",
+                  historical_schedule=HISTORY_SCHEDULE,
                   freeze_every=args.freeze_every, declarer="PartnerAwareTactical", optimizer="Adam",
                   update="episode_ppo_fixed_rollout_advantage",
                   python_version=platform.python_version(), torch_version=str(torch.__version__), numpy_version=np.__version__,
-                  init_source=str(source), init_sha256=sha(source), card_checkpoint=str(card_path),
-                  card_sha256=sha(card_path), card_migration=card_data.get("migration"),
+                  init_source=str(source), init_sha256=sha(source),
+                  card_checkpoint=card_source["path"] if card_source else None,
+                  card_sha256=card_source["sha256"] if card_source else None,
+                  card_migration=card_source["migration"] if card_source else None,
                   code_sha256=code_hash(), trainable="body,bidding,value")
     torch.manual_seed(args.seed); random.seed(args.seed); np.random.seed(args.seed % (2**32))
     network, init_data = bidder_source(source)
@@ -296,8 +326,10 @@ def train(args):
     episode = learner_wins = frozen_episode = 0
     if args.resume:
         resumed, data = load_training_checkpoint(args.resume, device="cpu")
-        if data.get("policy_role") != ROLE or data.get("config") != config:
+        if data.get("policy_role") != ROLE or not compatible_bidder_config(data.get("config", {}), config):
             raise ValueError("incompatible resume configuration or source hashes")
+        if data["config"]["code_sha256"] != config["code_sha256"]:
+            print("Resuming across the resource-monitor-only update.", flush=True)
         if any(k not in data for k in ("optimizer", "torch_rng", "python_rng", "numpy_rng", "league_state")):
             raise ValueError("incomplete resume checkpoint")
         network.load_state_dict(resumed.state_dict()); optimizer.load_state_dict(data["optimizer"])
@@ -337,7 +369,18 @@ def train(args):
         stopped = True
         print("Stop requested; finishing current episode.", flush=True)
 
+    def refresh_graph():
+        try:
+            if plotting_headroom(args):
+                plot_metrics(metrics, graph)
+            else:
+                print("Graph deferred to preserve resource headroom; metrics remain available.", flush=True)
+        except Exception as exc:
+            print(f"Graph deferred: {exc}; metrics remain available.", flush=True)
+
     old_handler = signal.signal(signal.SIGINT, request_stop)
+    gpu_status = sampled_gpu_status()
+    cooling = False
     try:
         with metrics.open("x", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=FIELDS); writer.writeheader(); file.flush()
@@ -348,11 +391,28 @@ def train(args):
                     reason = "requested"; break
                 if now - start >= args.max_seconds:
                     reason = "deadline"; break
-                ram, temp, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
-                if limit:
-                    reason = "resource"; print(f"Stopping safely: {limit} RAM={ram} GPU={temp} VRAM={vram}", flush=True); break
+                try:
+                    ram, temp, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit,
+                                                             args.gpu_memory_limit, gpu_status=gpu_status)
+                except GPUStatusUnavailable as exc:
+                    ram = temp = vram = None
+                    limit = str(exc)
+                if limit or (cooling and not cooldown_ready(ram, temp, vram, args)):
+                    if not cooling:
+                        print(f"Cooldown: {limit} (RAM={ram}, GPU={temp}, VRAM={vram}). Waiting for headroom.", flush=True)
+                        snapshot("cooldown")
+                        last_save = time.monotonic()
+                        cooling = True
+                    elif now - last_save >= args.checkpoint_seconds:
+                        snapshot("periodic")
+                        last_save = time.monotonic()
+                    time.sleep(max(0, min(2, args.max_seconds - (time.monotonic() - start))))
+                    continue
+                if cooling:
+                    print(f"Cooldown complete: RAM={ram}, GPU={temp}, VRAM={vram}. Resuming.", flush=True)
+                    cooling = False
                 safe = False
-                opponents = (tactical, historical[episode % len(historical)],
+                opponents = (tactical, historical[historical_index(args.seed, episode, len(historical))],
                              (f"self:{frozen_episode}", frozen_self))
                 row = game_episode(bidder, card, args.seed, episode, args.paskrig_scale, opponents, learner_wins)
                 loss = update_policy(bidder, optimizer, row["training_reward"], args.update_epochs,
@@ -372,10 +432,7 @@ def train(args):
                     snapshot("league")
                     last_save = time.monotonic()
                 if now - last_graph >= args.graph_seconds:
-                    if plotting_headroom(args):
-                        plot_metrics(metrics, graph)
-                    else:
-                        print("Graph deferred to preserve resource headroom.", flush=True)
+                    refresh_graph()
                     last_graph = time.monotonic()
                 if episode == 1 or episode % 100 == 0:
                     print(f"episode={episode} P(pass)={row['p_pass']:.3f} reward={row['standard_reward']:+.1f}", flush=True)
@@ -388,20 +445,15 @@ def train(args):
         else:
             print("Interrupted during game/update; resume from an earlier checkpoint.", flush=True)
         if episode > start_episode:
-            try:
-                if plotting_headroom(args):
-                    plot_metrics(metrics, graph)
-                else:
-                    print("Graph deferred to preserve resource headroom; metrics remain available.", flush=True)
-            except Exception as exc:
-                print(f"Graph deferred: {exc}", flush=True)
+            refresh_graph()
     print(f"finished episode={episode} reason={reason} metrics={metrics} graph={graph}", flush=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--init-from", type=Path, required=True)
-    p.add_argument("--card-checkpoint", type=Path, required=True)
+    p.add_argument("--card-mode", choices=CARD_MODES, default="mixed")
+    p.add_argument("--card-checkpoint", type=Path, help="frozen numeric checkpoint, required in mixed mode")
     p.add_argument("--opponent", type=Path, action="append", required=True,
                    help="fixed historical bidder; repeat for up to four versions")
     p.add_argument("--freeze-every", type=int, default=5000)
@@ -418,7 +470,10 @@ def main():
     p.add_argument("--memory-limit", type=float, default=80)
     p.add_argument("--gpu-temperature-limit", type=float, default=80)
     p.add_argument("--gpu-memory-limit", type=float, default=90)
-    train(p.parse_args())
+    try:
+        train(p.parse_args())
+    except GPUStatusUnavailable as exc:
+        p.exit(1, f"Could not start training safely: {exc}\n")
 
 
 if __name__ == "__main__":

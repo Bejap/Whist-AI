@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-import time
+import math
+import os
 import subprocess
+import tempfile
+import time
 
 import psutil
+
+
+class GPUStatusUnavailable(RuntimeError):
+    """Monitoring failed; the resource limit cannot be verified."""
 
 
 def wait_for_memory(max_percent: float, resume_percent: float, poll_seconds: float = 5.0) -> None:
@@ -31,27 +38,32 @@ def wait_for_memory(max_percent: float, resume_percent: float, poll_seconds: flo
 
 
 def _gpu_status() -> tuple[float, float]:
-    result = subprocess.run(
-        [
-            "nvidia-smi",
-            "--query-gpu=temperature.gpu,memory.used,memory.total",
-            "--format=csv,noheader,nounits",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    rows = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    if not rows:
-        raise RuntimeError("nvidia-smi returned no GPU status")
-    temperatures = []
-    memory_ratios = []
-    for row in rows:
-        temperature, used, total = (float(value.strip()) for value in row.split(","))
-        temperatures.append(temperature)
-        memory_ratios.append(100.0 * used / total)
-    return max(temperatures), max(memory_ratios)
+    command = ["nvidia-smi", "--query-gpu=temperature.gpu,memory.used,memory.total",
+               "--format=csv,noheader,nounits"]
+    try:
+        # A file avoids starting stdout/stderr reader threads for every
+        # sample on Windows. The five-second subprocess limit still applies.
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, timeout=5,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            output.seek(0)
+            report = output.read().decode("utf-8", errors="replace").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GPUStatusUnavailable(f"GPU monitoring failed: {exc}") from exc
+    if result.returncode:
+        raise GPUStatusUnavailable(f"nvidia-smi exited with {result.returncode}: {report[-500:]}")
+    try:
+        temperatures = []
+        memory_ratios = []
+        for row in filter(str.strip, report.splitlines()):
+            temperature, used, total = map(float, row.split(","))
+            if not all(map(math.isfinite, (temperature, used, total))) or not 0 <= used <= total or total <= 0:
+                raise ValueError("invalid GPU readings")
+            temperatures.append(temperature)
+            memory_ratios.append(100.0 * used / total)
+        return max(temperatures), max(memory_ratios)
+    except ValueError as exc:
+        raise GPUStatusUnavailable(f"Invalid nvidia-smi readings: {report[-500:]!r}") from exc
 
 
 def wait_for_gpu(

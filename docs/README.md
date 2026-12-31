@@ -23,6 +23,11 @@ This directory defines the new build in phases. The old training branch remains 
 
 [Revision og sikker genoptagelse](16-review-da.md) beskriver rettelser efter
 `cae0820`, herunder Bordlægger, holdout og afslutningen ved 18.917 spil.
+[Opfølgning på meldeligaen](17-bidder-followup-da.md) beskriver den
+balancerede modstanderplan, kortspilskontrollen, den nye holdout og
+næste afgrænsede forsøg.
+[Træningsstart](18-training-start-da.md) har separate kommandoer til melder
+og talkortspiller, fælles kørselslås og vejledning til stop og resume.
 
 ## Phase order
 

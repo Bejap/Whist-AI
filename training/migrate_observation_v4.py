@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 
 import torch
+from training.holdout import deal_ranges
 
 from whist_ai.model import (ACTION_SPACE_VERSION, LEGACY_OBSERVATION_SIZE,
                             OBSERVATION_SIZE, OBSERVATION_VERSION, RULES_VERSION,
@@ -31,6 +32,7 @@ def migrate(source: Path, destination: Path):
               "episode": 0, "initialization": {"source": str(source), "source_episode": data.get("episode"),
                                                 "source_observation_version": 4,
                                                 "source_rules_version": 1,
+                                                "deal_ranges": sorted(set(deal_ranges(data))),
                                                 "rules_change": "first leader after dealer; failed nolo ends after the trick; 7 has no trump",
                                                 "optimizer": "reset"}}
     destination.parent.mkdir(parents=True, exist_ok=True)

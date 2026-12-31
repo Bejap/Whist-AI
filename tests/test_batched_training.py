@@ -17,13 +17,33 @@ def args(path, **kw):
     d = dict(run_dir=Path(path), resume=None, scenario_group="numeric", device="cpu",
              sampling="uniform", opponents="mixed", seed=271828, episodes=4,
              cohort_size=2, batch_episodes=4, minibatch_size=64, update_epochs=1,
-             max_seconds=60, checkpoint_seconds=1700, graph_seconds=300,
+             max_seconds=60, checkpoint_seconds=1700, graph_seconds=300, graph_window=50000,
              memory_limit=80, gpu_temperature_limit=80, gpu_memory_limit=90)
     d.update(kw)
     return argparse.Namespace(**d)
 
 
 class BatchedTests(unittest.TestCase):
+    @patch("training.train_batched.resource_status", return_value=(70, 40, 10, None))
+    @patch("training.train_batched.render_isolated", side_effect=RuntimeError("plot process exited"))
+    def test_graph_failure_keeps_completed_run(self, render, _resource):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "run"
+            train(args(path))
+            render.assert_called_once()
+            self.assertTrue(list((path / "checkpoints").glob("episode_000000004_final_*.pt")))
+            self.assertEqual(len((path / "metrics.csv").read_text().splitlines()), 5)
+
+    @patch("training.train_batched.resource_status", return_value=(80, 40, 10, "RAM limit"))
+    @patch("training.train_batched.load_training_checkpoint")
+    def test_preflight_stops_before_loading_or_publishing(self, load, _resource):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name)
+            with self.assertRaisesRegex(RuntimeError, "before model load"):
+                train(args(path / "new", resume=path / "old.pt"))
+            load.assert_not_called()
+            self.assertFalse((path / "new").exists())
+
     @patch("training.train_batched.resource_status", return_value=(70, 40, 10, None))
     def test_profiling_preserves_training_and_records_phases(self, _resource):
         for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):

@@ -3,14 +3,12 @@
 import os
 import unittest
 
-import psutil
+from training.run_guard import existing_training
 
 
 def main():
-    for process in psutil.process_iter(["cmdline"]):
-        args = process.info["cmdline"] or []
-        if any(arg.startswith(("training.train", "training.finetune_bidder")) for arg in args):
-            raise SystemExit("Training detected; do not run the full suite alongside it.")
+    if existing_training():
+        raise SystemExit("Training detected; do not run the full suite alongside it.")
     # An empty mask does not reliably disable CUDA on Windows.
     os.environ.update(CUDA_VISIBLE_DEVICES="-1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
     import torch

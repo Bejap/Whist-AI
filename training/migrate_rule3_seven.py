@@ -8,6 +8,7 @@ from pathlib import Path
 import torch
 
 from training.finetune_bidder import sha
+from training.holdout import LEGACY_BIDDER_RANGES, deal_ranges
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE, OBSERVATION_VERSION,
                             RULES_VERSION, PolicyNetwork)
 
@@ -36,10 +37,14 @@ def migrate(source, destination, kind):
     network.load_state_dict(old["model"], strict=True)
     seed = old.get("config", {}).get("seed", old.get("seed"))
     count = old.get("hands") if imitation else old.get("episode")
+    inherited = set(deal_ranges(old))
+    if kind == "bidder":
+        inherited.update(LEGACY_BIDDER_RANGES)
     payload = dict(model=network.state_dict(), observation_size=OBSERVATION_SIZE,
                    observation_version=OBSERVATION_VERSION, action_space_version=ACTION_SPACE_VERSION,
                    rules_version=RULES_VERSION, policy_role="general_card_play" if kind == "numeric_card" else "bidder_v4_weight_init",
-                   episode=0, config={"scenario_group": "numeric", "transfer": "rules3_to_rules4_weight_only"},
+                   episode=0, config={"scenario_group": "numeric", "transfer": "rules3_to_rules4_weight_only",
+                                      "inherited_deal_ranges": sorted(inherited)},
                    migration={"kind": kind, "source": str(source), "source_sha256": sha(source),
                               "source_rules_version": source_version, "source_episode": old.get("episode"),
                               "source_seed": seed, "source_deals": count,

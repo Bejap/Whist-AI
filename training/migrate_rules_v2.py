@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import torch
+from training.holdout import deal_ranges
 from whist_ai.model import ACTION_SPACE_VERSION, OBSERVATION_SIZE, OBSERVATION_VERSION, RULES_VERSION, PolicyNetwork
 
 
@@ -22,6 +23,7 @@ def migrate(source: Path, destination: Path):
                   rules_version=RULES_VERSION, policy_role=data["policy_role"], episode=0,
                   initialization=dict(source=str(source), source_sha256=hashlib.sha256(raw).hexdigest(),
                                       source_episode=data.get("episode"), source_rules_version=2,
+                                      deal_ranges=sorted(set(deal_ranges(data))),
                                       rules_change="failed nolo ends after the trick; 7 has no trump", optimizer="reset"))
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("xb") as file:

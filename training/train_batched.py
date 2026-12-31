@@ -9,6 +9,7 @@ import argparse
 import csv
 from contextlib import contextmanager, nullcontext
 import json
+import math
 import signal
 import time
 from pathlib import Path
@@ -16,8 +17,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from training.general_scenarios import SCENARIOS, make_general_scenario, numeric_team_objective, scenario_outcome
-from training.plot_training_timeline import Timeline, plot_timeline
+from training.general_scenarios import make_general_scenario, numeric_team_objective, scenario_outcome, scenarios_for
+from training.plot_training_timeline import Timeline, render_isolated
+from training.run_guard import exclusive_training
 from training.train_declarer_cardplay import resource_status, save_snapshot, update_ppo_batch
 from whist_ai.model import PolicyNetwork, encode_observation, load_training_checkpoint
 from whist_ai.policies import RulePolicy, TacticalPolicy
@@ -121,7 +123,17 @@ def collect_cohort(network, device, indices, seed, scenarios, sampling, opponent
                 item["controller"].step()
 
 
+@exclusive_training
 def train(args):
+    if not (1 <= args.cohort_size <= args.batch_episodes <= 256 and 1 <= args.minibatch_size <= 2048 and
+            args.seed >= 0 and min(args.episodes, args.update_epochs, args.graph_window) > 0 and
+            all(math.isfinite(value) and value > 0 for value in (args.max_seconds, args.graph_seconds)) and
+            0 < args.checkpoint_seconds <= 1800 and 0 < args.memory_limit <= 80 and
+            0 < args.gpu_temperature_limit <= 80 and 0 < args.gpu_memory_limit <= 90):
+        raise ValueError("invalid counts, time, or resource limits")
+    limits = (args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
+    if (reason := resource_status(*limits)[3]):
+        raise RuntimeError(f"resource guard before model load: {reason}")
     if args.device.startswith("cuda") and not torch.cuda.is_available():
         raise RuntimeError("CUDA unavailable")
     torch.set_num_threads(1)
@@ -131,8 +143,7 @@ def train(args):
                   minibatch_size=args.minibatch_size, update_epochs=args.update_epochs, learning_rate=0.0003)
     if args.scenario_group == "nolo":
         config["bordlaegger_reveal"] = "after_opening_lead"
-    scenarios = tuple(s for s in SCENARIOS if (isinstance(s[0], int) if args.scenario_group == "numeric"
-                                                else not isinstance(s[0], int)))
+    scenarios = scenarios_for(args.scenario_group)
     torch.manual_seed(args.seed)
     if args.resume:
         network, data = load_training_checkpoint(args.resume, args.device)
@@ -151,13 +162,15 @@ def train(args):
         torch.set_rng_state(data["torch_rng"].cpu())
         if args.device.startswith("cuda"):
             torch.cuda.set_rng_state_all([x.cpu() for x in data["cuda_rng"]])
+    if (reason := resource_status(*limits)[3]):
+        raise RuntimeError(f"resource guard after model load: {reason}")
     args.run_dir.mkdir(parents=True, exist_ok=False)
     (args.run_dir / "manifest.json").write_text(json.dumps({"config": config, "arguments": vars(args)}, indent=2, default=str), encoding="utf-8")
     checkpoint_dir = args.run_dir / "checkpoints"
     metrics = args.run_dir / "metrics.csv"
     graph_dir = args.run_dir / "graphs"
     graph = graph_dir / ("traening_egne_stik.png" if args.scenario_group == "numeric" else "traening_reward.png")
-    timeline = Timeline()
+    timeline = Timeline(args.graph_window)
     stop = False
     def request_stop(signum, frame):
         nonlocal stop
@@ -171,7 +184,20 @@ def train(args):
     target = episode + args.episodes
     timings = Timings(args.device) if getattr(args, "profile", False) else None
     span = timings.span if timings else lambda name: nullcontext()
-    fields = ["episode", "seed", "contract", "learner_role", "reward", "success", "own_team_tricks", "seven_trick_success", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds"]
+    fields = ["episode", "seed", "contract", "learner_role", "reward", "success", "contract_success",
+              "own_team_tricks", "seven_trick_success", "loss", "ram_percent", "gpu_c", "vram_percent", "seconds"]
+
+    def refresh_graph():
+        try:
+            ram, temperature, vram, limit = resource_status(*limits)
+            if limit or ram >= limits[0] - 5 or temperature >= limits[1] - 10 or vram >= limits[2] - 5:
+                print("Graph deferred to preserve resource headroom.", flush=True)
+                return
+            with span("graph"):
+                render_isolated(timeline, graph_dir)
+        except Exception as exc:
+            print(f"Graph deferred: {exc}; metrics remain available.", flush=True)
+
     def check():
         nonlocal last_monitor, status
         now = time.monotonic()
@@ -180,7 +206,7 @@ def train(args):
         if now - started >= args.max_seconds:
             raise RolloutStopped("deadline")
         if now - last_monitor >= 1:
-            status = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
+            status = resource_status(*limits)
             last_monitor = now
             if status[3]:
                 raise RolloutStopped("resource_limit: " + status[3])
@@ -220,10 +246,12 @@ def train(args):
                                    else game.terminal_reward(learner))
                     pending.append(dict(transitions=item["transitions"], reward=reward))
                     success, _ = scenario_outcome(game, learner, role)
+                    contract_success = None if role == "individual" else (1 - success if role == "defender" else success)
                     _, seven, own = numeric_team_objective(game, learner, role) if args.scenario_group == "numeric" else (None, "", "")
                     episode += 1
                     rows.append(dict(episode=episode, seed=item["seed"], contract=game.current_bid,
-                                     learner_role=role, reward=reward, success=success, own_team_tricks=own,
+                                     learner_role=role, reward=reward, success=success, contract_success=contract_success,
+                                     own_team_tricks=own,
                                      seven_trick_success=seven, loss="", ram_percent=status[0], gpu_c=status[1],
                                      vram_percent=status[2], seconds=round(time.monotonic()-started, 3)))
                 if len(pending) == args.batch_episodes:
@@ -240,8 +268,7 @@ def train(args):
                         save_snapshot(checkpoint_dir, network, optimizer, episode, config, "periodic", pending)
                     last_save = time.monotonic()
                 if now - last_graph >= args.graph_seconds:
-                    with span("graph"):
-                        plot_timeline(timeline, graph_dir)
+                    refresh_graph()
                     last_graph = time.monotonic()
     finally:
         signal.signal(signal.SIGINT, old_handler)
@@ -251,8 +278,7 @@ def train(args):
         else:
             print("Interrupted during commit/update: resume from an earlier checkpoint", flush=True)
         if episode > target - args.episodes and not reason.startswith("resource_limit"):
-            with span("graph"):
-                plot_timeline(timeline, graph_dir)
+            refresh_graph()
         if timings:
             (args.run_dir / "profile.json").write_text(json.dumps({"seconds": timings.seconds, "wall_seconds": time.monotonic() - started, "episode": episode, "reason": reason}, indent=2), encoding="utf-8")
     print(f"episode={episode} pending={len(pending)} reason={reason} seconds={time.monotonic()-started:.3f} metrics={metrics} graph={graph}", flush=True)
@@ -276,16 +302,11 @@ def main():
     p.add_argument("--max-seconds", type=float, default=18900)
     p.add_argument("--checkpoint-seconds", type=float, default=1700)
     p.add_argument("--graph-seconds", type=float, default=300)
+    p.add_argument("--graph-window", type=int, default=50000, help="episodes per graph point")
     p.add_argument("--memory-limit", type=float, default=80)
     p.add_argument("--gpu-temperature-limit", type=float, default=80)
     p.add_argument("--gpu-memory-limit", type=float, default=90)
-    a = p.parse_args()
-    if not (1 <= a.cohort_size <= a.batch_episodes <= 256 and 1 <= a.minibatch_size <= 2048 and
-            min(a.episodes, a.update_epochs, a.max_seconds, a.checkpoint_seconds, a.graph_seconds) > 0 and
-            a.checkpoint_seconds <= 1800 and 0 < a.memory_limit <= 80 and
-            0 < a.gpu_temperature_limit <= 80 and 0 < a.gpu_memory_limit <= 90):
-        p.error("invalid counts, time, or resource limits")
-    train(a)
+    train(p.parse_args())
 
 
 if __name__ == "__main__":

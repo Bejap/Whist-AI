@@ -15,6 +15,14 @@ SCENARIOS = tuple((c, r) for c in NUMERIC for r in ("declarer", "partner", "defe
 ) + (("paskrig", "individual"),)
 
 
+def scenarios_for(group):
+    if group == "all":
+        return SCENARIOS
+    if group not in ("numeric", "nolo"):
+        raise ValueError("unknown scenario group")
+    return tuple(s for s in SCENARIOS if isinstance(s[0], int) == (group == "numeric"))
+
+
 def suitability(hand, contract):
     """Heuristic scenario sampling score, not a legality rule or win probability."""
     if contract in NOLO:
