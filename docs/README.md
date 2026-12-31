@@ -21,6 +21,9 @@ Den gamle kommandos gyldighed og status for den nye liga fremgår af
 
 This directory defines the new build in phases. The old training branch remains available as a historical baseline; this branch starts with design and verification before expensive training.
 
+[Revision og sikker genoptagelse](16-review-da.md) beskriver rettelser efter
+`cae0820`, herunder Bordlægger, holdout og afslutningen ved 18.917 spil.
+
 ## Phase order
 
 1. [Vision and scope](01-vision-and-scope.md)

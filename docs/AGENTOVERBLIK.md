@@ -7,6 +7,9 @@ arbejdsaftaler står i [AGENTS.md](../AGENTS.md). Det primære Python-projekt er
 `redesign-work`; bland det ikke sammen med prototypen i mappen ovenover eller
 den ældre v3-worktree på E:.
 
+**Opdatering:** [Revision, test og genoptagelse](16-review-da.md). Den omtalte
+kørsel sluttede ved 18.917 spil; tidligere status nedenfor er historisk.
+
 ## 1. Regler og hvad motoren gør
 
 **Bekræftet direkte af brugeren:**
@@ -33,7 +36,7 @@ den ældre v3-worktree på E:.
   fire spil og højest i talkontrakter.
 - **Bordlægger:** Hånden vises for alle **straks efter rundens første
   udspil**, uanset hvem der spiller ud, og før næste spiller vælger sit
-  kort. Programmet viser den for tidligt.
+  kort. Fejlen i den oprindelige visning er rettet efter `cae0820`.
 
 **Kontrol mod koden:** [Motoren](../whist_ai/engine.py) tillader pas og lader
 7 springe trumfvalget over. Ved 7 er alle fire farver lovlige til makkerkald.
@@ -60,9 +63,8 @@ Tabellen beskriver, hvordan motoren gennemfører reglerne.
 hele givningen. Spilleren får egen hånd, offentlige meldinger og deres
 rækkefølge, giver, melder, kontrakt, trumf og kaldt kort, spillede kort med
 ejere, stik og konstaterede manglende farver fra færdige stik. I Bordlægger
-viser programmet hele melderens hånd fra kortspillets start og derefter de
-resterende kort. Det strider mod brugerens afklaring: første spiller får
-for meget at vide, når udspilleren ikke selv er Bordlægger-melder.
+vises melderens resterende kort fra og med første spillede kort, aldrig
+inden udspillet. Melderen ser naturligvis stadig sin egen hånd.
 Spillerens position, egne kort og legale valg er modellens grundlag;
 scenariebyggerens indblik i hele givningen sendes ikke til modellen.
 
@@ -202,25 +204,15 @@ ikke startet en træning.
 
 ## 4. Fejlmuligheder og forskelle at gennemgå
 
-1. **Bordlæggerens hånd bliver synlig før udspillet.**
-   [Spilstyringen](../whist_ai/simulator.py#L61) inkluderer hånden så snart
-   spilfasen starter. [Den nuværende test](../tests/test_simulator.py#L9)
-   forventer det allerede ved første kortvalg. Et skrivebeskyttet
-   simulatoropslag viste alle 13 kort til en udspiller, der ikke var
-   melder, før nogen havde spillet. Det er en konkret
-   forskel fra brugerens bekræftede regel og kan påvirke kortvalg,
-   træningsforløb og historiske evalueringer af Bordlægger. Den er ikke
-   rettet i denne dokumentationsopgave.
-2. **Overlapkontrollen i meldeevaluering er for snæver for kortdata.**
-   [Evaluatoren](../training/evaluate_finetuned_bidder.py#L32) omsætter
-   de historiske træningsdata til intervallet fra seed til seed plus
-   antal spil. [Kortscenarierne](../training/general_scenarios.py#L46)
-   bruger derimod seed plus 64 gange scenarieindekset plus forsøg.
-   Eksempel: Kortepisoden 47.606 har faktisk seed 3.276.721 i
-   `E:\Whist-Numeric-GPU-20261229-02\metrics.csv`, uden for
-   evaluatorens lineære interval.
-   Det gjorde ikke den rapporterede holdout med seed 2.073.200.000
-   overlappende med disse kilder. Et andet seedvalg kan blive fejlagtigt godkendt.
+1. **Rettet: Bordlæggerens hånd.** Den oprindelige kode ved `cae0820`
+   viste alle 13 kort før udspillet. Nu kræver [simulatoren](../whist_ai/simulator.py)
+   et spillet kort; tests kontrollerer både observation og modelvektor.
+   Historiske Bordlægger-målinger har stadig den gamle informationsgrænse.
+2. **Rettet: kontrol af kendte træningsgivninger.** [Overlapkontrollen](../training/holdout.py)
+   reserverer alle 64 mulige seeds pr. generelt kortscenarie, også ved
+   migrering. Episode 47.606 brugte seed 3.276.721, som faldt uden for det
+   gamle lineære interval. Seed 2.073.200.000 lå uden for begge intervaller.
+   Se [revisionen](16-review-da.md) for begrænsninger og genoptagelse.
 3. **Motorens reward er ikke en bekræftet afregning.**
    [Motoren](../whist_ai/engine.py#L189) giver samme modsatte reward til
    hver modspiller: Ren Sol kan f.eks. give plus 8, minus 8, minus 8,
