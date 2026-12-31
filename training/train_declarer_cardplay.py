@@ -22,6 +22,7 @@ import torch
 
 from training.plot_metrics import plot_declarer_cardplay, plot_general_cardplay
 from training.general_scenarios import SCENARIOS, make_general_scenario, numeric_team_objective, scenario_outcome, suitability
+from training.holdout import deal_ranges
 from training.scenarios import declarer_team_tricks, make_scenario
 from training.train import update_cardplay_vectorized, update_policy
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE,
@@ -151,7 +152,7 @@ def save_snapshot(directory, network, optimizer, episode, config, reason, pendin
                 observation_size=OBSERVATION_SIZE, observation_version=OBSERVATION_VERSION,
                 action_space_version=ACTION_SPACE_VERSION, rules_version=RULES_VERSION,
                 torch_version=str(torch.__version__), torch_rng=torch.get_rng_state(),
-                cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+                cuda_rng=torch.cuda.get_rng_state_all() if config.get("device", "cpu").startswith("cuda") else [],
                 saved_at=stamp, reason=reason)
     if pending is not None:
         data["pending_episodes"] = pending
@@ -226,12 +227,15 @@ def train(args):
         raise ValueError("tactical opponents are supported only in the general curriculum")
     if general:
         config.update(curriculum="general", scenario_version=2, policy_role="general_card_play")
+        if scenario_group != "numeric":
+            config["bordlaegger_reveal"] = "after_opening_lead"
         if sampling != "uniform":
             config.update(deal_sampling=sampling, scenario_version=3)
         if scenario_group != "all":
             config.update(scenario_group=scenario_group, scenario_version=4)
     if opponent_style != "rule":
         config["opponents"] = opponent_style
+    inherited = set()
     frozen_policies = []
     if league_paths:
         league_info = []
@@ -240,6 +244,7 @@ def train(args):
             frozen_network, frozen_data = load_training_checkpoint(path, device="cpu")
             if frozen_data.get("policy_role") != "general_card_play":
                 raise ValueError("league checkpoints must be compatible general card-play models")
+            inherited.update(deal_ranges(frozen_data))
             frozen_network.eval()
             frozen_policies.append(LearnedPolicy(frozen_network, device="cpu", deterministic=True))
             league_info.append({"path": str(path), "sha256": digest, "episode": frozen_data.get("episode")})
@@ -256,6 +261,7 @@ def train(args):
         stored_config = dict(data.get("config", {}))
         stored_config.pop("source_commit", None)
         stored_config.pop("initialization", None)
+        inherited.update(stored_config.pop("inherited_deal_ranges", ()))
         if data.get("policy_role") != expected_role or stored_config != config:
             raise ValueError("checkpoint role or training configuration is incompatible")
         if "optimizer" not in data or "torch_rng" not in data:
@@ -266,6 +272,7 @@ def train(args):
             torch.cuda.set_rng_state_all([state.cpu() for state in data["cuda_rng"]])
     elif initial_path:
         network, initial_data = load_training_checkpoint(initial_path, device=args.device)
+        inherited.update(deal_ranges(initial_data))
         source_role = initial_data.get("policy_role")
         if source_role == POLICY_ROLE and "initialization" in initial_data:
             config["initialization"] = {"path": str(initial_path), **initial_data["initialization"]}
@@ -278,6 +285,8 @@ def train(args):
             raise ValueError("expected a compatible migrated declarer or general card-play checkpoint")
     else:
         network = PolicyNetwork().to(args.device)
+    if inherited:
+        config["inherited_deal_ranges"] = sorted(inherited)
     start_episode = episode
     optimizer = torch.optim.Adam(network.parameters(), lr=config["learning_rate"])
     if args.resume:
@@ -297,8 +306,8 @@ def train(args):
     metrics_path = args.run_dir / "metrics.csv"
     graph_path = args.run_dir / "progress.png"
     checkpoints = args.run_dir / "checkpoints"
-    if metrics_path.exists():
-        raise FileExistsError("run directory already has metrics; use a new directory when resuming")
+    if metrics_path.exists() or graph_path.exists() or checkpoints.exists():
+        raise FileExistsError("run directory already has results; use a new directory when resuming")
     manifest_path = args.run_dir / "run_manifest.json"
     with manifest_path.open("x", encoding="utf-8") as manifest:
         json.dump({"arguments": vars(args), "python": sys.version,
@@ -442,7 +451,7 @@ def train(args):
                 save_snapshot(checkpoints, network, optimizer, last_episode, config, "final_" + reason, pending if objective == "ppo-batch" else None)
             else:
                 print("Episode interrupted mid-update; use an earlier checkpoint.", flush=True)
-            if last_episode > start_episode:
+            if last_episode > start_episode and limit is None:
                 (plot_general_cardplay(metrics_path, graph_path) if general else plot_declarer_cardplay(metrics_path, graph_path, window=100))
     print(f"finished episode={last_episode} reason={reason} seconds={time.monotonic()-started:.1f} metrics={metrics_path} graph={graph_path}", flush=True)
 

@@ -68,7 +68,7 @@ class FineTuneTests(unittest.TestCase):
             train(arguments(root / "whole", init, source, episodes=10))
             train(arguments(root / "first", init, source, episodes=4))
             train(arguments(root / "resumed", init, source, resume=final(root / "first"), episodes=6))
-            whole = torch.load(final(root / "whole"), map_location="cpu", weights_only=False)
+            whole = torch.load(final(root / "whole"), map_location="cpu", weights_only=True)
             resumed = torch.load(final(root / "resumed"), map_location="cpu", weights_only=False)
             self.assertTrue(torch.equal(whole["torch_rng"], resumed["torch_rng"]))
             self.assertEqual(whole["python_rng"], resumed["python_rng"])
@@ -114,7 +114,23 @@ class FineTuneTests(unittest.TestCase):
         self.assertEqual(row["contract"], "paskrig")
         self.assertEqual(row["card_assigned"], "tactical")
         self.assertEqual(row["training_reward"], row["standard_reward"] * 0.5)
+        tricks = list(map(int, row["tricks_by_seat"].split("|")))
+        self.assertEqual(row["actor_success"], int(tricks[row["actor"]] == min(tricks)))
+        self.assertEqual(len(row["auction"].split("|")), 4)
+        self.assertEqual(row["forced_first_pass"], 0)
         self.assertEqual(row["card_actual"], "tactical")
+
+    def test_forced_pass_is_not_voluntary_and_success_is_actor_relative(self):
+        class Highest(TacticalPolicy):
+            def choose_bid(self, observation, legal):
+                return legal[-1]
+
+        card = LearnedPolicy(PolicyNetwork(), deterministic=True)
+        row = game_episode(Highest(), card, 0, 0, 1, [("max", Highest())] * 3)
+        self.assertEqual(row["auction"], "1:13|2:pass|3:pass|0:pass")
+        self.assertEqual(row["forced_first_pass"], 1)
+        self.assertEqual(row["actor_success"], row["success"] if row["actor_role"] == "partner"
+                         else 1 - row["success"])
 
     def test_masked_seven_wins_and_frozen_card_player_sees_no_trump(self):
         class AlwaysPass(TacticalPolicy):
@@ -180,6 +196,9 @@ class FineTuneTests(unittest.TestCase):
             checkpoint = final(root / "run")
             with self.assertRaisesRegex(ValueError, "overlaps"):
                 evaluate(source, [checkpoint], [init], root / "overlap", 1650000000, 10)
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                evaluate(source, [checkpoint], [init], root / "pilot", 1200000000, 10)
+            self.assertFalse((root / "pilot").exists())
             evaluate(source, [checkpoint], [init], root / "eval", 2000000000, 10)
             with (root / "eval" / "metrics.csv").open(newline="", encoding="utf-8") as file:
                 rows = list(csv.DictReader(file))

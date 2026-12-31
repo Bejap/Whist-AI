@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 import torch
 import psutil
 
+from training.holdout import check_holdout, deal_ranges
 from training.scenarios import declarer_team_tricks, make_scenario
 from whist_ai.model import LearnedPolicy, load_training_checkpoint
 from whist_ai.policies import RulePolicy
@@ -26,6 +27,7 @@ def evaluate(episodes, seed, metrics_path, graph_path, checkpoint=None):
         network, data = load_training_checkpoint(checkpoint, device="cpu")
         if data.get("policy_role") != "declarer_card_play":
             raise ValueError("expected a declarer card-play checkpoint")
+        check_holdout(seed, episodes, deal_ranges(data))
         network.eval()
         learned = LearnedPolicy(network, deterministic=True)
     labels = ["rule"] + (["model"] if learned else [])

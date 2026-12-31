@@ -15,6 +15,7 @@ import psutil
 import torch
 
 from training.bidder_game import play_bidder_game
+from training.holdout import check_holdout, deal_ranges
 from whist_ai.model import LearnedPolicy, load_training_checkpoint
 from whist_ai.policies import TacticalPolicy
 from whist_ai.resources import _gpu_status
@@ -72,7 +73,8 @@ def evaluate(bidder_checkpoint, card_checkpoint, output_dir, seed, episodes, sol
     source = Path(card_checkpoint).resolve(strict=True)
     if hashlib.sha256(source.read_bytes()).hexdigest() != config.get("card_sha256"):
         raise ValueError("evaluation must use the same frozen card-play checkpoint")
-    card_network, _ = load_training_checkpoint(source, device="cpu")
+    card_network, card_data = load_training_checkpoint(source, device="cpu")
+    check_holdout(seed, episodes, deal_ranges(card_data))
     card_network.requires_grad_(False)
     bidder = LearnedPolicy(bidder_network.eval(), deterministic=True)
     card = LearnedPolicy(card_network.eval(), deterministic=True)

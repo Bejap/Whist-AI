@@ -1,6 +1,7 @@
 """Paired held-out card-play comparison by contract and role."""
 import argparse
 import csv
+import hashlib
 from collections import defaultdict
 from pathlib import Path
 
@@ -10,7 +11,8 @@ import matplotlib.pyplot as plt
 import psutil
 import torch
 
-from training.general_scenarios import make_general_scenario, numeric_team_objective, scenario_outcome
+from training.holdout import check_holdout, deal_ranges
+from training.general_scenarios import SEEDS_PER_SCENARIO, make_general_scenario, numeric_team_objective, scenario_outcome
 from whist_ai.model import OBSERVATION_VERSION, RULES_VERSION, LearnedPolicy, load_training_checkpoint
 from whist_ai.policies import ContractFamilyRouter, NoloDeclarerRouter, RulePolicy, TacticalPolicy
 from whist_ai.resources import _gpu_status
@@ -24,12 +26,16 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
         raise FileExistsError("evaluation paths already exist")
     if baseline not in ("rule", "tactical") or challenger not in ("checkpoint", "tactical") or table_opponents not in ("rule", "tactical"):
         raise ValueError("unknown baseline or challenger")
+    ranges = []
+    checkpoint_hash = special_hash = ""
     if challenger == "checkpoint":
         if checkpoint is None:
             raise ValueError("checkpoint is required for a learned challenger")
         network, checkpoint_data = load_training_checkpoint(checkpoint, device="cpu")
         if checkpoint_data.get("policy_role") not in ("declarer_card_play", "general_card_play"):
             raise ValueError("expected a card-play checkpoint")
+        ranges.extend(deal_ranges(checkpoint_data))
+        checkpoint_hash = hashlib.sha256(Path(checkpoint).read_bytes()).hexdigest()
         network.eval()
         learned = LearnedPolicy(network, deterministic=True)
         if nolo_specialist is not None and nolo_family_specialist is not None:
@@ -40,6 +46,8 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
             expected_group = "nolo-declarer" if nolo_specialist else "nolo"
             if special_data.get("policy_role") != "general_card_play" or special_data.get("config", {}).get("scenario_group") != expected_group:
                 raise ValueError(f"expected a {expected_group} specialist checkpoint")
+            ranges.extend(deal_ranges(special_data))
+            special_hash = hashlib.sha256(Path(special_path).read_bytes()).hexdigest()
             special_network.eval()
             router = NoloDeclarerRouter if nolo_specialist else ContractFamilyRouter
             learned = router(learned, LearnedPolicy(special_network, deterministic=True))
@@ -47,7 +55,8 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
         if checkpoint is not None or baseline != "rule" or nolo_specialist is not None or nolo_family_specialist is not None:
             raise ValueError("tactical challenger requires the rule baseline and no checkpoint")
         learned = None
-    fields = ["scenario_index", "deal_seed", "contract", "role", "learner_seat", "declarer", "policy", "policy_name", "table_opponents", "nolo_specialist", "reward", "success", "team_tricks", "own_team_tricks", "seven_trick_success", "team_tricks_reward", "decisions", "rules_version", "observation_version"]
+    check_holdout(seed, episodes, ranges, stride=SEEDS_PER_SCENARIO)
+    fields = ["checkpoint_sha256", "specialist_sha256", "bordlaegger_reveal", "scenario_index", "deal_seed", "contract", "role", "learner_seat", "declarer", "policy", "policy_name", "table_opponents", "nolo_specialist", "reward", "success", "team_tricks", "own_team_tricks", "seven_trick_success", "team_tricks_reward", "decisions", "rules_version", "observation_version"]
     groups = defaultdict(list)
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
     with metrics_path.open("x", newline="", encoding="utf-8") as file:
@@ -76,7 +85,9 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
                 success, tricks = scenario_outcome(game, learner, role)
                 trick_reward, seven_success, own_tricks = (numeric_team_objective(game, learner, role)
                                                           if isinstance(game.current_bid, int) else (None, None, None))
-                row = dict(scenario_index=index, deal_seed=deal_seed, contract=game.current_bid,
+                row = dict(checkpoint_sha256=checkpoint_hash if label == "model" else "",
+                           specialist_sha256=special_hash if label == "model" else "",
+                           bordlaegger_reveal="after_opening_lead", scenario_index=index, deal_seed=deal_seed, contract=game.current_bid,
                            role=role, learner_seat=learner, declarer=game.declarer, policy=label,
                            policy_name=(baseline if label == "rule" else challenger), table_opponents=table_opponents,
                            nolo_specialist=str(nolo_specialist or nolo_family_specialist or "") if label == "model" else "",
@@ -110,7 +121,7 @@ def evaluate(checkpoint, episodes, seed, metrics_path, graph_path, baseline="rul
                    if groups[(c, r, label)][0]["own_team_tricks"] is not None else float("nan")) for c, r in keys]
         axes[2].bar([i + offset for i in range(len(keys))], values, width=.4)
     labels = [f"{c}\n{r}\nn={len(groups[(c,r,'model')])}" + ("*" if len(groups[(c,r,'model')]) < 100 else "") for c, r in keys]
-    axes[0].set_ylabel("Mean training reward")
+    axes[0].set_ylabel("Mean engine reward")
     axes[1].set_ylabel("Learner success rate")
     axes[1].set_ylim(0, 1)
     axes[2].set_ylabel("Own team tricks (numeric)")

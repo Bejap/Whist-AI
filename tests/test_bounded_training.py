@@ -21,6 +21,14 @@ def arguments(directory, **kwargs):
 
 
 class BoundedTrainingTests(unittest.TestCase):
+    @patch("training.train_declarer_cardplay.torch.cuda.get_rng_state_all")
+    def test_cpu_snapshot_does_not_initialize_cuda(self, gpu_rng):
+        with tempfile.TemporaryDirectory() as root:
+            model = PolicyNetwork()
+            save_snapshot(Path(root), model, torch.optim.Adam(model.parameters()), 0,
+                          {"device": "cpu"}, "test")
+            gpu_rng.assert_not_called()
+
     def test_failed_snapshot_is_not_published(self):
         with tempfile.TemporaryDirectory() as root:
             network = PolicyNetwork()
@@ -61,7 +69,14 @@ class BoundedTrainingTests(unittest.TestCase):
     @patch("training.train_declarer_cardplay.resource_status", return_value=(81, 40, 10, "RAM limit"))
     def test_resource_pause_respects_deadline_and_saves(self, resource):
         with tempfile.TemporaryDirectory() as root:
-            train(arguments(root, max_seconds=0.1, resource_poll_seconds=0.005, checkpoint_seconds=0.01))
+            # Measure simulated pause time, not Git startup or disk latency.
+            with patch("training.train_declarer_cardplay.time") as clock:
+                clock.monotonic.return_value = 0.0
+                def advance(seconds):
+                    clock.monotonic.return_value += seconds
+                clock.sleep.side_effect = advance
+                train(arguments(root, max_seconds=3, resource_poll_seconds=1, checkpoint_seconds=2))
+                self.assertEqual(clock.monotonic.return_value, 3)
             self.assertTrue(list((Path(root) / "checkpoints").glob("*paused*.pt")))
             self.assertTrue(list((Path(root) / "checkpoints").glob("*periodic_pause*.pt")))
             final = next((Path(root) / "checkpoints").glob("*final_deadline*.pt"))

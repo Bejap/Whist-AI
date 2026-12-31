@@ -179,6 +179,10 @@ class GeneralScenariosTests(unittest.TestCase):
             train(arguments(first, curriculum="general", episodes=2))
             final = next((first / "checkpoints").glob("*final_*.pt"))
             _, data = load_training_checkpoint(final)
+            self.assertEqual(data["config"]["bordlaegger_reveal"], "after_opening_lead")
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                evaluate(final, 1, 150127, Path(root) / "overlap.csv", Path(root) / "overlap.png")
+            self.assertFalse((Path(root) / "overlap.csv").exists())
             self.assertEqual(data["policy_role"], "general_card_play")
             self.assertEqual(data["episode"], 2)
             second = Path(root) / "second"
@@ -192,6 +196,7 @@ class GeneralScenariosTests(unittest.TestCase):
             self.assertEqual(warm_data["episode"], 1)
             self.assertEqual(warm_data["config"]["opponents"], "mixed")
             self.assertEqual(warm_data["config"]["initialization"]["source_episode"], 2)
+            self.assertIn((150000, 128), warm_data["config"]["inherited_deal_ranges"])
             self.assertEqual(warm_data["config"]["initialization"]["optimizer"], "reset")
             with self.assertRaisesRegex(ValueError, "configuration"):
                 train(arguments(Path(root) / "mismatch", curriculum="general", resume=final, opponents="mixed"))

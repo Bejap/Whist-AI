@@ -7,6 +7,7 @@ import random
 
 from whist_ai.engine import WhistGame
 
+SEEDS_PER_SCENARIO = 64
 NUMERIC = tuple(range(7, 14))
 NOLO = ("sol", "ren sol", "bordlaegger")
 SCENARIOS = tuple((c, r) for c in NUMERIC for r in ("declarer", "partner", "defender")) + tuple(
@@ -44,8 +45,8 @@ def make_general_scenario(index, seed, sampling="uniform", scenarios=SCENARIOS):
     candidate_count = (4 if contract <= 8 else 8 if contract <= 10 else 16) if isinstance(contract, int) else 8
     candidates = []
     # A non-overlapping 64-seed block per scenario makes retries reproducible.
-    for attempt in range(64):
-        deal_seed = seed + index * 64 + attempt
+    for attempt in range(SEEDS_PER_SCENARIO):
+        deal_seed = seed + index * SEEDS_PER_SCENARIO + attempt
         rng = random.Random(deal_seed ^ 0x57484953)
         dealer, declarer, trump = (rng.randrange(4) for _ in range(3))
         game = WhistGame(seed=deal_seed, dealer=dealer)

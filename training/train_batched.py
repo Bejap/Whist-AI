@@ -129,6 +129,8 @@ def train(args):
                   device=args.device, scenario_group=args.scenario_group, sampling=args.sampling,
                   opponents=args.opponents, cohort_size=args.cohort_size, batch_episodes=args.batch_episodes,
                   minibatch_size=args.minibatch_size, update_epochs=args.update_epochs, learning_rate=0.0003)
+    if args.scenario_group == "nolo":
+        config["bordlaegger_reveal"] = "after_opening_lead"
     scenarios = tuple(s for s in SCENARIOS if (isinstance(s[0], int) if args.scenario_group == "numeric"
                                                 else not isinstance(s[0], int)))
     torch.manual_seed(args.seed)
@@ -248,7 +250,7 @@ def train(args):
                 save_snapshot(checkpoint_dir, network, optimizer, episode, config, "final", pending)
         else:
             print("Interrupted during commit/update: resume from an earlier checkpoint", flush=True)
-        if episode > target - args.episodes:
+        if episode > target - args.episodes and not reason.startswith("resource_limit"):
             with span("graph"):
                 plot_timeline(timeline, graph_dir)
         if timings:

@@ -24,6 +24,7 @@ import torch
 from training.bidder_candidates import ConservativeNumericTactical, PartnerAwareTactical
 from training.bidder_game import BiddingAndCards, uses_model
 from training.bidder_objective import bidding_utility
+from training.holdout import deal_ranges
 from training.train import update_policy
 from whist_ai.engine import BID_ORDER, WhistGame
 from whist_ai.model import (ACTION_SPACE_VERSION, OBSERVATION_SIZE, OBSERVATION_VERSION,
@@ -35,13 +36,14 @@ from whist_ai.simulator import GameController
 ROOT = Path(__file__).resolve().parents[1]
 ROLE = "numeric_bidder_league_v2"
 SOURCE_FILES = ("training/finetune_bidder.py", "training/bidder_game.py", "training/bidder_candidates.py",
-                "training/bidder_objective.py", "training/train.py",
+                "training/bidder_objective.py", "training/train.py", "training/holdout.py", "training/general_scenarios.py",
                 "whist_ai/engine.py", "whist_ai/model.py", "whist_ai/policies.py",
                 "whist_ai/simulator.py", "whist_ai/rewards.py", "whist_ai/resources.py")
 FIELDS = ("episode", "deal_seed", "dealer", "actor", "hcp", "first_bid", "p_pass", "contract",
           "actor_role", "declarer", "solo", "success", "standard_reward", "training_reward",
           "card_assigned", "card_actual", "model_card_decisions", "bid_policy", "trump_policy",
           "partner_policy", "bids", "auction_lineup", "declarer_tricks", "learner_wins",
+          "auction", "forced_first_pass", "trump", "called_card", "tricks_by_seat", "actor_success",
           "loss", "ram_percent", "gpu_c", "vram_percent", "seconds")
 
 
@@ -56,7 +58,9 @@ def sha(path):
 def code_hash():
     h = hashlib.sha256()
     for name in SOURCE_FILES:
-        h.update(name.encode("utf-8") + b"\0" + (ROOT / name).read_bytes())
+        # Git for Windows may check the same source out as LF or CRLF.
+        content = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+        h.update(name.encode("utf-8") + b"\0" + content)
     return h.hexdigest()
 
 
@@ -86,6 +90,7 @@ class TrainingProbe:
         self.declaration = PartnerAwareTactical()
         self.first = None
         self.p_pass = None
+        self.forced_first_pass = False
 
     def choose_bid(self, observation, legal):
         if self.first is None and isinstance(self.auction, LearnedPolicy):
@@ -97,6 +102,7 @@ class TrainingProbe:
         bid = self.auction.choose_bid(observation, legal)
         if self.first is None:
             self.first = bid
+            self.forced_first_pass = tuple(legal) == ("pass",)
         return bid
 
     def choose_trump(self, observation, legal):
@@ -164,13 +170,19 @@ def game_episode(bidder, card, seed, index, paskrig_scale, opponents, learner_wi
     standard = bidding_utility(game, actor, 1.0)
     training_reward = standard * paskrig_scale if game.current_bid == "paskrig" else standard
     used = selected and policies[actor].model_card_decisions > 0
-    bids = [str(d.action) for d in controller.decisions if d.player == actor and d.phase == "bidding"]
+    auction = [d for d in controller.decisions if d.phase == "bidding"]
+    bids = [str(d.action) for d in auction if d.player == actor]
+    actor_success = ((tricks >= game.current_bid) == (actor in team) if numeric
+                     else game.tricks_won[actor] == min(game.tricks_won))
     return dict(episode=index + 1, deal_seed=seed + index, dealer=dealer, actor=actor, hcp=points,
                 first_bid=probe.first, p_pass=probe.p_pass, contract=game.current_bid,
                 actor_role=("individual" if not numeric else "declarer" if actor == game.declarer else
                             "partner" if actor == game.partner_player else "defender"),
                 declarer=game.declarer, solo=int(numeric and game.declarer == game.partner_player),
-                success=int(tricks >= game.current_bid) if numeric else "",
+                success=int(tricks >= game.current_bid) if numeric else "", actor_success=int(actor_success),
+                auction="|".join(f"{d.player}:{d.action}" for d in auction),
+                forced_first_pass=int(probe.forced_first_pass), trump=game.trump_suit,
+                called_card=game.partner_card, tricks_by_seat="|".join(map(str, game.tricks_won)),
                 standard_reward=standard, training_reward=training_reward,
                 card_assigned="numeric_model" if selected else "tactical", card_actual="numeric_model" if used else "tactical",
                 model_card_decisions=policies[actor].model_card_decisions if selected else 0,
@@ -184,11 +196,13 @@ def save_checkpoint(directory, network, optimizer, episode, config, reason, leag
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     target = directory / f"episode_{episode:09d}_{reason}_{stamp}.pt"
+    # Store NumPy's uint32 array as primitives for torch's restricted loader.
+    algo, keys, position, has_gauss, cached = np.random.get_state()
     payload = dict(model=network.state_dict(), optimizer=optimizer.state_dict(), episode=episode,
                    config=config, policy_role=ROLE, observation_size=OBSERVATION_SIZE,
                    observation_version=OBSERVATION_VERSION, action_space_version=ACTION_SPACE_VERSION,
                    rules_version=RULES_VERSION, torch_rng=torch.get_rng_state(), python_rng=random.getstate(),
-                   numpy_rng=np.random.get_state(), reason=reason, saved_at=stamp, league_state=league_state)
+                   numpy_rng=(algo, keys.tolist(), position, has_gauss, cached), reason=reason, saved_at=stamp, league_state=league_state)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=directory, prefix=".snapshot-", suffix=".tmp", delete=False) as stream:
@@ -246,6 +260,7 @@ def train(args):
     source = Path(args.init_from).resolve(strict=True)
     card_path = Path(args.card_checkpoint).resolve(strict=True)
     card, card_data = frozen_card_player(card_path)
+    inherited = set(deal_ranges(card_data))
     historical = []
     opponent_sources = {}
     for path in args.opponent:
@@ -255,6 +270,7 @@ def train(args):
         if name in opponent_sources:
             raise ValueError("duplicate historical opponent")
         previous, data = bidder_source(path)
+        inherited.update(deal_ranges(data))
         historical.append((name, LearnedPolicy(previous.eval().requires_grad_(False), deterministic=True)))
         opponent_sources[name] = dict(path=str(path), sha256=digest, migration=data.get("migration"),
                                       episode=data["episode"])
@@ -272,6 +288,8 @@ def train(args):
     torch.manual_seed(args.seed); random.seed(args.seed); np.random.seed(args.seed % (2**32))
     network, init_data = bidder_source(source)
     config["init_migration"] = init_data.get("migration")
+    inherited.update(deal_ranges(init_data))
+    config["inherited_deal_ranges"] = sorted(inherited)
     lock_declaration_heads(network)
     frozen_self = LearnedPolicy(copy.deepcopy(network).eval().requires_grad_(False), deterministic=True)
     optimizer = torch.optim.Adam([p for p in network.parameters() if p.requires_grad], lr=args.lr)

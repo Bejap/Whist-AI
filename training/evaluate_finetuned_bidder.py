@@ -11,6 +11,7 @@ from pathlib import Path
 
 import torch
 
+from training.holdout import LEGACY_BIDDER_RANGES, check_holdout, deal_ranges
 from training.bidder_candidates import ConservativeNumericTactical
 from training.bidder_investigation import resource_check
 from training.finetune_bidder import (FIELDS, bidder_source, code_hash, frozen_card_player,
@@ -27,17 +28,6 @@ def write_csv(path, rows):
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-
-
-def deal_ranges(data):
-    config = data.get("config", {})
-    if config.get("seed") is not None:
-        yield config["seed"], data["episode"]
-    migrations = [data.get("migration"), config.get("init_migration"), config.get("card_migration")]
-    migrations.extend(source.get("migration") for source in config.get("opponent_sources", {}).values())
-    for source in migrations:
-        if source and source.get("source_seed") is not None and source.get("source_deals"):
-            yield source["source_seed"], source["source_deals"]
 
 
 def load_bidder(path):
@@ -70,6 +60,8 @@ def summarize(group, opponent, bidder):
             reward_x05=mean([r["standard_reward"] * (0.5 if r["contract"] == "paskrig" else 1) for r in rows]),
             reward_x2=mean([r["standard_reward"] * (2 if r["contract"] == "paskrig" else 1) for r in rows]),
             mean_p_pass=mean([r["p_pass"] for r in rows if r["p_pass"] is not None]),
+            actor_success_rate=mean([r["actor_success"] for r in rows]),
+            forced_first_passes=sum(r["forced_first_pass"] for r in rows),
             declarer_n=len(successes), wins=sum(successes), success_rate=mean(successes),
             model_cards=sum(r["card_actual"] == "numeric_model" for r in rows),
             **{f"first_{a}": first[a] for a in ("pass", *map(str, range(7, 14)))},
@@ -114,16 +106,16 @@ def evaluate(card_path, bidders, opponents, out, seed, episodes, paskrig_scale=1
     for prefix, paths, destination in (("bidder", bidders, candidates), ("history", opponents, panels)):
         for i, path in enumerate(paths, 1):
             destination[f"{prefix}{i}"] = load_bidder(path)
-    ranges = [(1450000000, 600), *deal_ranges(card_data)]
+    ranges = [*LEGACY_BIDDER_RANGES, *deal_ranges(card_data)]
     for _, source in [*candidates.values(), *panels.values()]:
         ranges.extend(source.get("deal_ranges", []))
-    if any(seed < first + count and first < seed + episodes for first, count in ranges):
-        raise ValueError("held-out evaluation overlaps a known training deal range")
+    check_holdout(seed, episodes, ranges)
     out.mkdir(parents=True, exist_ok=False)
     (out / "manifest.json").write_text(json.dumps(dict(seed=seed, episodes=episodes,
         candidates={k: v[1] for k, v in candidates.items()}, panels={k: v[1] for k, v in panels.items()},
         card=str(card_path), card_sha256=sha(card_path), card_migration=card_data.get("migration"),
         code_sha256=code_hash(), paskrig_scale=paskrig_scale,
+        evaluator_sha256=sha(__file__), reserved_training_ranges=sorted(set(ranges)),
         card_routing="shared per-deal assignment; only focal declarer can use model",
         declaration="PartnerAwareTactical"), indent=2), encoding="utf-8")
     summary, paired = [], []
@@ -155,6 +147,7 @@ def evaluate(card_path, bidders, opponents, out, seed, episodes, paskrig_scale=1
                 delta = mean(differences)
                 half_width = 1.96 * statistics.stdev(differences) / episodes**0.5 if episodes > 1 else None
                 paired.append(dict(bidder=name, opponent=opponent, reference="tactical", n=episodes,
+                                   different_rewards=sum(d != 0 for d in differences),
                                    difference=delta, ci95_low=None if half_width is None else delta - half_width,
                                    ci95_high=None if half_width is None else delta + half_width))
     write_csv(out / "summary.csv", summary)
