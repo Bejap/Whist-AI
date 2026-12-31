@@ -11,6 +11,7 @@ den ældre v3-worktree på E:.
 
 **Bekræftet direkte af brugeren:**
 
+- **Givning:** Fire spillere, 52 kort og 13 kort til hver.
 - **Auktion:** Rækkefølgen er 7, 8, Sol, 9, 10, Ren Sol, 11, 12,
   Bordlægger, 13. Pas er endeligt i melderunden, og fire pas giver paskrig.
   Spilleren efter giveren melder først og spiller første kort.
@@ -19,13 +20,17 @@ den ældre v3-worktree på E:.
   melderen har alle fire esser. Melderen må kalde et kort på egen hånd
   og spiller da alene mod tre.
 - **8–13 og skjult makker:** Melderen vælger trumf og må ikke kalde et
-  kort i trumffarven. Det kaldte kort er offentligt. Ejeren bliver først
-  offentlig, når kortet spilles, også ved eget kald.
+  kort i trumffarven. Samme regler om es, konge ved fire esser og eget
+  kald gælder som ved 7. Det kaldte kort er offentligt. Ejeren bliver
+  først offentlig, når kortet spilles, også ved eget kald.
 - **Stikspil:** Følg farven, hvis du kan; ellers må du spille ethvert
   kort. Højeste trumf vinder, ellers højeste kort i udspilsfarven.
-- **Nulspil:** Sol tillader ét stik; Ren Sol og Bordlægger ingen.
-  Spillet stopper efter det stik, der gør kontrakten tabt. Es er lavest
-  i Sol, Ren Sol, Bordlægger og paskrig og højest i talkontrakter.
+  Stikvinderen spiller ud til næste stik.
+- **Nulspil og paskrig:** Sol, Ren Sol, Bordlægger og paskrig er uden
+  trumf og makker. Sol tillader ét stik; Ren Sol og Bordlægger ingen.
+  De tre kontrakter stopper efter stikket, der gør dem tabt. I paskrig
+  kan spillere med lige få stik dele førstepladsen. Es er lavest i alle
+  fire spil og højest i talkontrakter.
 - **Bordlægger:** Hånden vises for alle **straks efter rundens første
   udspil**, uanset hvem der spiller ud, og før næste spiller vælger sit
   kort. Programmet viser den for tidligt.
@@ -39,8 +44,7 @@ dækker de forløb. En ældre models evne til at træffe lovlige valg under v4
 er ikke bevis for, at den er stærk i 7 uden trumf.
 
 **Kodens adfærd nedenfor er ikke i sig selv en regelbekræftelse.**
-Tabellen forklarer også detaljer, som ikke blev bekræftet særskilt.
-Se listen over åbne detaljer nederst.
+Tabellen beskriver, hvordan motoren gennemfører reglerne.
 
 | Emne | Det gør programmet |
 |---|---|
@@ -240,14 +244,8 @@ ikke startet en træning.
    læseren, ikke indchecket i Git. Brug manifestet og verificér, at
    hver refereret fil faktisk findes, før en ældre evaluering gentages.
 
-## 5. Regelspørgsmål til ejeren
+## 5. Afklaring af regler
 
-De stillede regelspørgsmål er besvaret, inklusiv timingen i Bordlægger
-og essernes rang. Officiel afregning er uden for opgaven efter C3.
-Følgende programdetaljer blev ikke forelagt særskilt og står åbne:
-
-- Er kaldets es/konge- og alenesemantik i 8–13 helt den samme som ved 7?
-- Er alle nulspil og paskrig altid uden trumf og makker, og kan flere
-  spillere dele førstepladsen i paskrig?
-- Anvender spillet altid fire spillere, 52 kort og 13 kort hver, og
-  spiller stikvinderen altid ud til næste stik?
+Alle stillede regelspørgsmål er besvaret, inklusive opfølgningen om
+Bordlægger og essernes rang samt D1–D3 om makkerkald, nulspil, givning
+og næste udspil. Officiel afregning er uden for opgaven efter C3.
