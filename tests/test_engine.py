@@ -76,24 +76,53 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(game.declarer)
         self.assertIn(7, game.legal_bids())
 
-    def test_nolo_ends_after_forbidden_trick(self):
-        game = WhistGame(seed=5)
-        bidder = game.current_player
-        game.bid(bidder, "ren sol")
-        for _ in range(3):
-            game.pass_bid(game.current_player)
-        self.assertEqual(game.phase, "play")
-        game.tricks_won[bidder] = 1
-        other_players = [player for player in range(4) if player != bidder]
-        game.trick_cards = [
-            (player, game.hands[player][0]) for player in other_players
-        ]
-        for player, card in game.trick_cards:
-            game.hands[player].remove(card)
-        game.current_player = bidder
-        card = game.legal_cards(bidder)[0]
-        game.play_card(bidder, card)
-        self.assertEqual(game.phase, "complete")
+    def test_pass_is_final_and_raises_follow_the_full_order(self):
+        game = WhistGame(seed=7)
+        game.pass_bid(1)
+        order = (7, 8, "sol", 9, 10, "ren sol", 11, 12, "bordlaegger", 13)
+        for i, bid in enumerate(order):
+            player = (2, 3, 0)[i % 3]
+            self.assertEqual(game.legal_bids(), ("pass", *order[i:]))
+            if i:
+                with self.assertRaises(GameStateError):
+                    game.bid(player, order[i - 1])
+            game.bid(player, bid)
+        self.assertEqual(game.legal_bids(), ("pass",))
+        game.pass_bid(3)
+        game.pass_bid(0)
+        self.assertEqual((game.declarer, game.phase), (2, "choose_trump"))
+
+    def test_last_bidder_can_pass_or_choose_seven(self):
+        for action in ("pass", 7):
+            game = WhistGame(seed=4)
+            for seat in (1, 2, 3):
+                game.pass_bid(seat)
+            self.assertIn(action, game.legal_bids())
+            if action == "pass":
+                game.pass_bid(0)
+                self.assertEqual(game.current_bid, "paskrig")
+            else:
+                game.bid(0, action)
+                self.assertEqual(game.phase, "choose_partner")
+                self.assertIsNone(game.trump_suit)
+
+    def test_nolo_stops_exactly_on_forbidden_trick_or_after_thirteen(self):
+        for contract in ("sol", "ren sol", "bordlaegger"):
+            for seed in (0, 5):
+                game = WhistGame(seed=seed)
+                game.bid(1, contract)
+                for seat in (2, 3, 0):
+                    game.pass_bid(seat)
+                # With lowest legal cards, seat 1 wins the first two tricks
+                # on seed 0, and no tricks at all on seed 5.
+                tricks = 13 if seed == 5 else (2 if contract == "sol" else 1)
+                for _ in range(4 * tricks):
+                    self.assertEqual(game.phase, "play")
+                    seat = game.current_player
+                    game.play_card(seat, game.legal_cards(seat)[0])
+                self.assertEqual(game.phase, "complete")
+                self.assertEqual(game.tricks_won[1], 0 if seed == 5 else tricks)
+                self.assertEqual(len(game.trick_history), tricks)
 
 
 if __name__ == "__main__":

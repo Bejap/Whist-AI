@@ -48,6 +48,9 @@ class ObservationV5Tests(unittest.TestCase):
         game = WhistGame(seed=4)
         game.start_fixed_contract("bordlaegger", declarer=0)
         controller = GameController(game, [RulePolicy()] * 4)
+        before = encode_observation(controller.observation(game.current_player))
+        self.assertFalse(before[LEGACY_OBSERVATION_SIZE:LEGACY_OBSERVATION_SIZE + 52].any())
+        controller.step()
         for seat in range(4):
             vector = encode_observation(controller.observation(seat))
             encoded = vector[LEGACY_OBSERVATION_SIZE:LEGACY_OBSERVATION_SIZE + 52]

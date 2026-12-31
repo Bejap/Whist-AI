@@ -6,14 +6,24 @@ from whist_ai.simulator import GameController
 
 
 class SimulatorTests(unittest.TestCase):
-    def test_bordlaegger_hand_is_public_during_play(self):
-        game = WhistGame(seed=4)
-        game.start_fixed_contract("bordlaegger", declarer=0)
-        controller = GameController(game, [RulePolicy()] * 4)
-        for seat in range(4):
-            self.assertEqual(controller.observation(seat)["bordlaegger_hand"], tuple(game.hands[0]))
-        controller.run()
-        self.assertTrue(sum(game.tricks_won) == 13 or game._nolo_failed())
+    def test_bordlaegger_reveal_is_between_first_and_second_decision(self):
+        for dealer in range(4):
+            game = WhistGame(seed=4, dealer=dealer)
+            game.start_fixed_contract("bordlaegger", declarer=0)
+            controller = GameController(game, [RulePolicy()] * 4)
+            for seat in range(4):
+                obs = controller.observation(seat)
+                self.assertIsNone(obs["bordlaegger_hand"])
+                self.assertEqual(obs["hand"], tuple(game.hands[seat]))
+            controller.step()
+            self.assertEqual(len(game.trick_cards), 1)
+            while True:
+                for seat in range(4):
+                    self.assertEqual(controller.observation(seat)["bordlaegger_hand"],
+                                     tuple(game.hands[0]))
+                if game.phase == "complete":
+                    break
+                controller.step()
 
     def test_rule_policy_can_raise_and_styles_are_validated(self):
         observation = {

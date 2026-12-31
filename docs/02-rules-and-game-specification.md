@@ -17,7 +17,7 @@ Document and test:
 - Secret partner card and its reveal rule.
 - Ace ranking exceptions.
 - Trick legality and winner selection.
-- Settlement, zero-sum payments, and terminal outcomes.
+- Experimental rewards and terminal outcomes; official settlement is not specified.
 
 ## Design decision
 
@@ -44,6 +44,9 @@ applies when the declarer holds the called card. The engine retains the
 private identity for settlement; observations reveal it only after the card
 appears in the current trick or completed trick history.
 
+In Bordlaegger the remaining declarer hand becomes public immediately **after**
+the opening card, regardless of who led, before the second player chooses.
+
 The rules engine, not the learning environment, owns all game transitions. The environment adapts the engine to a reinforcement-learning API and must not duplicate rule logic.
 
 ## Reward contract
@@ -53,8 +56,8 @@ explicit terminal game-point reward. The policy discovers which legal actions
 produce good outcomes; the project defines what good means below.
 
 All non-terminal decisions receive `0.0`. The terminal reward is calculated
-from the final contract and trick result. Raw settlement is still recorded and
-remains an evaluation metric, but it is not the training reward in this design.
+from the final contract and trick result. This is not a verified settlement table. The numeric card and bidding
+experiments use distinct objectives described in notes 11 and 15.
 
 ### Numeric contracts
 
@@ -139,7 +142,8 @@ Use deterministic unit tests for every settlement branch and edge case. Add prop
 - Every completed game has 13 tricks unless a nolo game ends on failure.
 - Every played card is unique.
 - Every action accepted by the environment is legal.
-- Payments sum to zero.
+- Numeric bidding-league transfers sum to zero, including solo games.
+  This is not a general invariant of engine rewards.
 - The same seed and action sequence produce the same result.
 
 ## Exit criteria

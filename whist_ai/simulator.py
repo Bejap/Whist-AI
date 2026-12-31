@@ -57,7 +57,7 @@ class GameController:
             "hand": tuple(game.hands[player]),
             "bordlaegger_hand": (
                 tuple(game.hands[game.declarer])
-                if game.current_bid == "bordlaegger" and game.phase in {"play", "complete"}
+                if game.current_bid == "bordlaegger" and played_cards
                 else None
             ),
             "current_bid": game.current_bid,
