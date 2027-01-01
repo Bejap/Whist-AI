@@ -55,6 +55,35 @@ class FineTuneTests(unittest.TestCase):
         self.assertFalse(compatible_bidder_config(stored, dict(current, seed=1)))
         self.assertFalse(compatible_bidder_config(stored, dict(current, code_sha256="changed-again")))
 
+    @patch("training.finetune_bidder.resource_status", return_value=(60, 40, 10, None))
+    def test_auto_resume_selects_most_episodes_and_skips_incompatible_or_corrupt(self, guard):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            init = bidder_fixture(root, PolicyNetwork())
+            train(arguments(root / "whole", init, None, card_mode="tactical", episodes=5))
+            search = root / "search"
+            train(arguments(search / "first", init, None, card_mode="tactical", episodes=3))
+            train(arguments(search / "later_but_shorter", init, None, card_mode="tactical", episodes=1))
+            train(arguments(search / "wrong_seed", init, None, card_mode="tactical", episodes=6, seed=1650000010))
+            corrupt = search / "bad" / "checkpoints"
+            corrupt.mkdir(parents=True)
+            (corrupt / "episode_999999999_final.pt").write_bytes(b"not a checkpoint")
+            train(arguments(root / "resumed", init, None, card_mode="tactical", target_episode=5,
+                            resume_latest=search))
+            reference = torch.load(final(root / "whole"), map_location="cpu", weights_only=True)
+            actual = torch.load(final(root / "resumed"), map_location="cpu", weights_only=True)
+            self.assertEqual(actual["episode"], 5)
+            for key, value in reference["model"].items():
+                self.assertTrue(torch.equal(value, actual["model"][key]), key)
+            self.assertTrue(torch.equal(reference["torch_rng"], actual["torch_rng"]))
+            train(arguments(root / "already-done", init, None, card_mode="tactical", target_episode=3,
+                            resume_latest=search))
+            self.assertFalse((root / "already-done").exists())
+            with self.assertRaisesRegex(ValueError, "no compatible"):
+                train(arguments(root / "none", init, None, card_mode="tactical",
+                                resume_latest=search / "wrong_seed"))
+            self.assertFalse((root / "none").exists())
+
     @patch("training.finetune_bidder._gpu_status", side_effect=[(40, 10), GPUStatusUnavailable("timeout")])
     @patch("training.finetune_bidder.time.monotonic", side_effect=[0, 0.1, 0.9, 1.2])
     def test_gpu_poll_reuses_recent_sample_but_never_returns_stale_on_error(self, clock, query):

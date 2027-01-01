@@ -111,6 +111,19 @@ $run = Join-Path $root ('cards-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
   spil, og tidsbudgettet er nyt. Korttræneren gemmer også spil fra en
   endnu ikke anvendt PPO-batch, så de ikke går tabt. Hold samme
   kode, enhed og konfiguration ved eksakt fortsættelse.
+- Meldetræneren kan i stedet finde et checkpoint automatisk: erstat
+  `--resume 'FULD_STI_TIL_CHECKPOINT.pt'` med `--resume-latest 'RODMAPPE'`.
+  Den søger rekursivt i undermapper med navnet `checkpoints`, kontrollerer
+  konfiguration, versioner og tilstand og vælger det kompatible checkpoint
+  med flest gennemførte spil. Ved samme antal vælges seneste filtid. Stien
+  og spilnummeret vises før start og gemmes i manifestet. Ingen kompatibel
+  fil giver fejl, ikke en ny træning fra bunden. Søg kun i mapper med
+  checkpoints fra pålidelige kilder. Brug stadig en ny outputmappe.
+  `--episodes` er fortsat antal **ekstra** spil, ikke et samlet slutmål;
+  alternativt angiver `--target-episode 100000` et samlet mål uanset det
+  valgte checkpoint. Er målet allerede nået, starter ingen ny træning.
+  Automatisk søgning gælder her
+  meldetræneren, ikke korttræneren.
 - 18.917-checkpointet har en særskilt, [verificeret resume-vej](16-review-da.md)
   fra den historiske worktree. Brug ikke den nye meldekommando til det.
   Den nye melder kan bruge kompatible vægte til et nyt forsøg, men
