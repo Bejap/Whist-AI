@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import pickle
 import platform
 import random
 import signal
@@ -264,10 +265,57 @@ def plot_metrics(path, output):
     render_bidder_isolated(path, output)
 
 
+def load_resume_candidate(path, config, network, optimizer, frozen_self, freeze_every):
+    """Validate the entire resumable state without changing the live RNGs or models."""
+    resumed, data = load_training_checkpoint(path, device="cpu")
+    if data.get("policy_role") != ROLE or not compatible_bidder_config(data.get("config", {}), config):
+        raise ValueError("incompatible resume configuration or source hashes")
+    if any(k not in data for k in ("optimizer", "torch_rng", "python_rng", "numpy_rng", "league_state")):
+        raise ValueError("incomplete resume checkpoint")
+    episode = data["episode"]
+    if not isinstance(episode, int) or isinstance(episode, bool) or episode < 0:
+        raise ValueError("invalid checkpoint episode")
+    state = data["league_state"]
+    if not (0 <= state["learner_wins"] <= episode and
+            state["frozen_episode"] == episode // freeze_every * freeze_every):
+        raise ValueError("inconsistent league resume state")
+    copy.deepcopy(network).load_state_dict(resumed.state_dict(), strict=True)
+    copy.deepcopy(frozen_self.network).load_state_dict(state["frozen_model"], strict=True)
+    copy.deepcopy(optimizer).load_state_dict(data["optimizer"])
+    torch.Generator(device="cpu").set_state(data["torch_rng"].cpu())
+    random.Random().setstate(data["python_rng"])
+    np.random.RandomState().set_state(data["numpy_rng"])
+    return resumed, data
+
+
+def find_latest_resume(root, config, network, optimizer, frozen_self, freeze_every):
+    """Select the highest actual episode, then the newest file, under root."""
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("automatic resume root must be a directory")
+    selected = None
+    for path in root.rglob("*.pt"):
+        if path.parent.name != "checkpoints":
+            continue
+        try:
+            resumed, data = load_resume_candidate(path, config, network, optimizer, frozen_self, freeze_every)
+            key = (data["episode"], path.stat().st_mtime_ns, str(path))
+            if selected is None or key > selected[0]:
+                selected = (key, path, resumed, data)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, EOFError, IndexError, pickle.UnpicklingError) as exc:
+            print(f"Skipping checkpoint {path}: {exc}", flush=True)
+    if selected is None:
+        raise ValueError(f"no compatible complete bidder checkpoint found under {root}")
+    _, path, resumed, data = selected
+    print(f"Automatic resume: episode={data['episode']} checkpoint={path}", flush=True)
+    return path, resumed, data
+
+
 @exclusive_training
 def train(args):
     positive = (args.lr, args.max_seconds, args.graph_seconds)
-    if (args.seed < 0 or args.episodes <= 0 or args.update_epochs <= 0 or
+    target_episode = getattr(args, "target_episode", None)
+    if (args.seed < 0 or args.episodes <= 0 or (target_episode is not None and target_episode <= 0) or args.update_epochs <= 0 or
             any(not math.isfinite(value) or value <= 0 for value in positive) or
             not 0 < args.checkpoint_seconds <= 1700 or
             args.freeze_every <= 0 or not args.opponent or len(args.opponent) > 4 or
@@ -324,14 +372,16 @@ def train(args):
     frozen_self = LearnedPolicy(copy.deepcopy(network).eval().requires_grad_(False), deterministic=True)
     optimizer = torch.optim.Adam([p for p in network.parameters() if p.requires_grad], lr=args.lr)
     episode = learner_wins = frozen_episode = 0
-    if args.resume:
-        resumed, data = load_training_checkpoint(args.resume, device="cpu")
-        if data.get("policy_role") != ROLE or not compatible_bidder_config(data.get("config", {}), config):
-            raise ValueError("incompatible resume configuration or source hashes")
+    auto_root = getattr(args, "resume_latest", None)
+    if args.resume and auto_root:
+        raise ValueError("choose either --resume or --resume-latest")
+    if args.resume or auto_root:
+        if auto_root:
+            args.resume, resumed, data = find_latest_resume(auto_root, config, network, optimizer, frozen_self, args.freeze_every)
+        else:
+            resumed, data = load_resume_candidate(args.resume, config, network, optimizer, frozen_self, args.freeze_every)
         if data["config"]["code_sha256"] != config["code_sha256"]:
-            print("Resuming across the resource-monitor-only update.", flush=True)
-        if any(k not in data for k in ("optimizer", "torch_rng", "python_rng", "numpy_rng", "league_state")):
-            raise ValueError("incomplete resume checkpoint")
+            print("Resuming across a reviewed compatible code update.", flush=True)
         network.load_state_dict(resumed.state_dict()); optimizer.load_state_dict(data["optimizer"])
         episode = int(data["episode"])
         state = data["league_state"]
@@ -341,6 +391,9 @@ def train(args):
             raise ValueError("inconsistent league resume state")
         frozen_self.network.load_state_dict(state["frozen_model"], strict=True)
         torch.set_rng_state(data["torch_rng"].cpu()); random.setstate(data["python_rng"]); np.random.set_state(data["numpy_rng"])
+    if target_episode is not None and episode >= target_episode:
+        print(f"Target already reached: episode={episode} target={target_episode}; no training started.", flush=True)
+        return
     ram, temp, vram, limit = resource_status(args.memory_limit, args.gpu_temperature_limit, args.gpu_memory_limit)
     if limit:
         raise RuntimeError(f"resource guard after model load: {limit} RAM={ram} GPU={temp} VRAM={vram}")
@@ -385,7 +438,7 @@ def train(args):
         with metrics.open("x", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=FIELDS); writer.writeheader(); file.flush()
             snapshot("start")
-            while episode < start_episode + args.episodes:
+            while episode < (target_episode if target_episode is not None else start_episode + args.episodes):
                 now = time.monotonic()
                 if stopped or (args.run_dir / "STOP").exists():
                     reason = "requested"; break
@@ -458,9 +511,14 @@ def main():
                    help="fixed historical bidder; repeat for up to four versions")
     p.add_argument("--freeze-every", type=int, default=5000)
     p.add_argument("--run-dir", type=Path, required=True)
-    p.add_argument("--resume", type=Path)
+    resume = p.add_mutually_exclusive_group()
+    resume.add_argument("--resume", type=Path)
+    resume.add_argument("--resume-latest", type=Path, metavar="ROOT",
+                        help="search ROOT recursively for the compatible bidder checkpoint with most episodes")
     p.add_argument("--seed", type=int, required=True)
-    p.add_argument("--episodes", type=int, default=100000000)
+    budget = p.add_mutually_exclusive_group()
+    budget.add_argument("--episodes", type=int, default=100000000, help="additional episodes after resume")
+    budget.add_argument("--target-episode", type=int, help="stop at this total episode number")
     p.add_argument("--update-epochs", type=int, default=2)
     p.add_argument("--lr", type=float, default=0.00001)
     p.add_argument("--paskrig-scale", type=float, choices=(0.5, 1.0, 2.0), default=1.0)
